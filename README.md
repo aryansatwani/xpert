@@ -35,30 +35,64 @@ XPERT takes underlying stats from every competition a player appears in and turn
 
 ## How it's performing for me right now
 
-These are my real numbers for the **2026/27** season (team *I Baleba Can Fly*), pulled from the public FPL API on **1 Nov 2026**, during GW9. I started following XPERT's plan in **GW6**, when it recommended a 5-transfer rebuild and I made those exact 5 moves.
+These are real numbers for my **2026/27** season (team *I Baleba Can Fly*), taken on **1 Nov 2026** during GW9 from two sources:
 
-<p align="center"><img src="docs/season-2026-27.svg" alt="Points per gameweek versus the global average" width="760"></p>
+- **The public FPL API**, for what my team actually scored.
+- **XPERT's own track record on the server.** Before every deadline it saves its projection for every player plus the exact advice it gave me, and after the gameweek it scores both against real results. GW6–8 are scored so far.
 
-| | GW1–5 (before XPERT) | GW6–9 (following XPERT) |
+<p align="center"><img src="docs/season-2026-27.svg" alt="Points per gameweek: my team, the global average, and XPERT's team followed exactly" width="760"></p>
+
+### Following it exactly vs what I actually did
+
+| Gameweek | XPERT's team, followed exactly¹ | My actual team | Global average |
+|---|---:|---:|---:|
+| GW6 | **76** | 50 | 58 |
+| GW7 | 50 | **54** | 59 |
+| GW8 | **70** | 59 | 45 |
+| **GW6–8** | **196** (+34 vs average) | 163 (+1) | 162 |
+
+¹ The recommended XI's real points, plus the recommended captain's points a second time, minus the −4 hits it advised in GW6 and GW8. There are no auto-subs, so a player who didn't play counts as 0. This makes the figure conservative.
+
+**Takeaway:** my own version of the team was average, while XPERT's advice, followed to the letter, was **33 points better than my team** over three weeks. The gap came from not following it exactly:
+
+- **GW6:** I made 5 transfers from an earlier run that had a different free-transfer setting. They overlapped with the 3 moves saved at the deadline only on selling Szoboszlai and buying Saka.
+- **GW8:** I sold 2 of the 3 players it said to sell but bought different replacements. It wanted Haaland, who scored 8.
+
+### Its recommended transfers
+
+| GW | Out → In | Pts out | Pts in | Gain |
+|---|---|---:|---:|---:|
+| 6 | White → De Cuyper | 5 | 15 | +10 |
+| 6 | Rogers → Saka | 9 | 2 | −7 |
+| 6 | Szoboszlai → Mbeumo | 0 | 8 | +8 |
+| 8 | B.Fernandes → Le Fée | 0 | 3 | +3 |
+| 8 | Saka → Rudoni | 0 | 2 | +2 |
+| 8 | Igor Jesus → Haaland | 0 | 8 | +8 |
+| | **Total** | | | **+24** (+16 after two −4 hits) |
+
+### Model accuracy, per player
+
+Scored across every player the model expected to play, or who did play (~345 per gameweek):
+
+| GW | Mean abs. error | Bias (actual − xP) | Correlation | Projected total | Actual total |
+|---|---:|---:|---:|---:|---:|
+| 6 | 1.91 pts | +0.32 | 0.29 | 788 | 899 |
+| 7 | 1.97 pts | +0.28 | 0.35 | 788 | 885 |
+| 8 | 2.00 pts | +0.46 | 0.29 | 770 | 928 |
+
+- **It under-projects by about 0.35 points per player per week.** Most of the gap is defenders and goalkeepers (GW8: 274 projected vs 358 actual for defenders) and players projected under 1 point, who average about 1.5 from appearance and bonus points. The calibration step (step 11 below) learns a per-position correction from exactly these numbers.
+- **The ranking signal is modest but real.** A correlation of about 0.3 per player per week is what you'd expect in a game where one goal is worth 4–6 points.
+- **Captaincy is the weak spot.** Its captain scored 8, 3 and 8, while the best option in the same XI scored 15, 11 and 17. That's 0 of 3 so far.
+- **UCL Fantasy:** snapshots are being saved (GW2–4), but scoring them against real results isn't working yet. The results come back empty, so there's no UCL accuracy to report.
+
+### The season so far
+
+| | GW1–5 (before XPERT) | GW6–9 |
 |---|---:|---:|
 | My points | **338** | **189** |
 | Global average | 299 | 193 |
 | Difference | **+39** | **−4** |
-| Gameweeks above average | 4 of 5 | 1 of 4 |
 | Overall rank at the end of the window | 1,327,346 | 2,796,405 (GW9 live) |
-
-**The GW6 rebuild, judged on points scored since:**
-
-| Out | Pts | In | Pts | Net |
-|---|---:|---|---:|---:|
-| Kinsky | 20 | Trafford | 16 | −4 |
-| Van Dijk | 14 | Gabriel | 28 | **+14** |
-| Szoboszlai | 1 | Saka | 5 | +4 |
-| João Pedro | 14 | Gonzalo | 8 | −6 |
-| Havertz | 13 | Emersonn | 7 | −6 |
-| **Total** | **62** | | **64** | **+2** |
-
-**Verdict so far:** it hasn't paid off yet. The rebuild is +2 points over four gameweeks (Gabriel is carrying it), and the team has scored slightly below the average since GW6. GW8 was the best week (+14 over the average, a 1.47M GW rank). For reference, the GW6 model projected the recommended XI at **57.3 xP**. The XI actually scored 50. Four gameweeks is a small sample in a high-variance game, so the **Track record** tab keeps scoring every projection against what really happened, and its calibration step shrinks future projections towards the errors it measures (see step 11 below).
 
 For context, my finishes before XPERT existed:
 
@@ -70,7 +104,7 @@ For context, my finishes before XPERT existed:
 | 2024/25 | 2,373 | 778,244 | 7% |
 | 2025/26 | 2,183 | 1,092,883 | 8% |
 
-The aim is a consistent top 5% finish. I'll keep this section updated through the season.
+The aim is a consistent top 5% finish, and the lesson so far is to follow the plan. I'll keep this section updated through the season.
 
 ---
 
