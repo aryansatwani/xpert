@@ -1,0 +1,10 @@
+requests
+pandas
+numpy
+scipy
+flask
+pulp==2.9.0
+highspy
+
+waitress
+curl_cffi

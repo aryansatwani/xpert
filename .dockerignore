@@ -1,0 +1,9 @@
+cache/
+userdata/
+users.json
+secret.key
+config.json
+__pycache__/
+*.pyc
+.git/
+.env

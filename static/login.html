@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XPERT · Sign in</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@700&family=Barlow+Condensed:wght@700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root { --purple: #37003c; --magenta: #e90052; --pink: #ff2882; --cyan: #04f5ff; --green: #00ff85; --muted: #76627a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 20px;
+    font: 14px/1.45 Inter, system-ui, sans-serif; color: #1f0a22;
+    background: radial-gradient(900px 500px at 80% -10%, #7a0a6e 0%, transparent 60%), var(--purple); }
+  .card { width: min(420px, 100%); background: #fff; border-radius: 14px; overflow: hidden; box-shadow: 0 20px 60px rgba(0,0,0,.35); }
+  .top { background: var(--purple); color: #fff; padding: 22px 24px 18px; display: flex; gap: 12px; align-items: center; }
+  .mark { width: 40px; height: 40px; border-radius: 9px; background: conic-gradient(from 210deg, var(--cyan), var(--green), var(--cyan)); box-shadow: inset 0 0 0 6px var(--purple); outline: 2px solid var(--green); }
+  .name { font: 700 26px/1 "Unbounded", "Arial Black", sans-serif; letter-spacing: -.01em; }
+  .sub { font-size: 12px; opacity: .75; }
+  .stripe { height: 4px; background: linear-gradient(90deg, var(--cyan), var(--green) 45%, var(--pink)); }
+  form { padding: 22px 24px 26px; display: flex; flex-direction: column; gap: 12px; }
+  h1 { font: 800 22px "Barlow Condensed", sans-serif; text-transform: uppercase; color: var(--purple); margin: 0; }
+  label { font-size: 12px; font-weight: 600; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+  input { font: inherit; padding: 10px 12px; border: 1px solid #e6dde8; border-radius: 8px; color: #1f0a22; }
+  input:focus { outline: 2px solid var(--pink); outline-offset: 0; border-color: transparent; }
+  button { font: 700 15px Inter, sans-serif; padding: 11px; border: 0; border-radius: 8px; background: var(--green); color: var(--purple); cursor: pointer; }
+  button:hover { background: #3dffa1; }
+  button.link { background: none; color: var(--muted); font-weight: 500; font-size: 13px; padding: 0; }
+  .err { background: #ffe3ec; color: var(--magenta); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+  .note { font-size: 12px; color: var(--muted); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="top"><img src="/static/favicon.svg" alt="" style="width:42px;height:42px"><div><div class="name">XPERT</div><div class="sub">Fantasy, by the numbers · invite-only</div></div></div>
+  <div class="stripe"></div>
+  <form id="f" autocomplete="on">
+    <h1 id="title">Sign in</h1>
+    <div id="err" class="err" hidden></div>
+    <label>Email<input id="email" type="email" autocomplete="email" required autofocus></label>
+    <div id="newBox" hidden>
+      <p class="note" style="margin:0 0 8px">First time here — choose a username and password.</p>
+      <label>Username<input id="username" autocomplete="nickname" maxlength="30"></label>
+    </div>
+    <div id="pwBox" hidden>
+      <label>Password<input id="password" type="password" autocomplete="current-password"></label>
+    </div>
+    <div id="pw2Box" hidden>
+      <label>Confirm password<input id="password2" type="password" autocomplete="new-password"></label>
+    </div>
+    <div id="okMsg" class="note" hidden style="background:#e9fff3;color:#37003c;border-radius:8px;padding:8px 10px"></div>
+    <button id="go" type="submit">Continue</button>
+    <button id="forgot" class="link" type="button" hidden>Forgot password?</button>
+    <button id="back" class="link" type="button" hidden>Use a different email</button>
+    <p class="note">Access is limited to invited emails.</p>
+  </form>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+let mode = "email";
+const resetToken = new URLSearchParams(location.search).get("reset");
+function err(m) { $("#err").hidden = !m; $("#err").textContent = m || ""; }
+function ok(m) { $("#okMsg").hidden = !m; $("#okMsg").textContent = m || ""; }
+function setMode(m) {
+  mode = m;
+  ok("");
+  const emailShown = m !== "reset";
+  $("#email").closest("label").hidden = !emailShown;
+  $("#email").required = emailShown;
+  $("#email").readOnly = !(m === "email" || m === "forgot");
+  $("#pwBox").hidden = m === "email" || m === "forgot";
+  $("#newBox").hidden = m !== "new";
+  $("#pw2Box").hidden = !(m === "new" || m === "reset");
+  $("#back").hidden = m === "email" || m === "reset";
+  $("#forgot").hidden = m !== "login";
+  $("#title").textContent = { new: "Create your account", forgot: "Reset your password", reset: "Create a new password" }[m] || "Sign in";
+  $("#go").textContent = { email: "Continue", new: "Create account", forgot: "Email me a reset link", reset: "Save new password" }[m] || "Sign in";
+  $("#password").autocomplete = m === "new" || m === "reset" ? "new-password" : "current-password";
+  (m === "new" ? $("#username") : m === "login" || m === "reset" ? $("#password") : $("#email")).focus();
+}
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || "Something went wrong.");
+  return j;
+}
+$("#f").addEventListener("submit", async e => {
+  e.preventDefault(); err("");
+  const email = $("#email").value.trim();
+  try {
+    if (mode === "email") {
+      const { status } = await post("/api/auth/status", { email });
+      if (status === "not_allowed") return err("This email isn't on the invite list.");
+      return setMode(status === "registered" ? "login" : "new");
+    }
+    if (mode === "forgot") {
+      const j = await post("/api/auth/forgot", { email });
+      return ok(j.message);
+    }
+    if (mode === "new" || mode === "reset") {
+      if ($("#password").value !== $("#password2").value) return err("Passwords don't match.");
+    }
+    if (mode === "new") {
+      await post("/api/auth/register", { email, username: $("#username").value, password: $("#password").value });
+    } else if (mode === "reset") {
+      await post("/api/auth/reset", { token: resetToken, password: $("#password").value });
+    } else {
+      await post("/api/auth/login", { email, password: $("#password").value });
+    }
+    location.href = "/";
+  } catch (x) { err(x.message); }
+});
+$("#back").addEventListener("click", () => { err(""); setMode("email"); });
+$("#forgot").addEventListener("click", () => { err(""); setMode("forgot"); });
+if (resetToken) setMode("reset");
+</script>
+</body>
+</html>

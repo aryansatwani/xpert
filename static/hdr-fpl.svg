@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 300" preserveAspectRatio="xMaxYMid slice">
+<defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#04f5ff" stop-opacity="0"/><stop offset="1" stop-color="#04f5ff" stop-opacity=".55"/></linearGradient>
+<linearGradient id="g2" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#00ff85" stop-opacity="0"/><stop offset="1" stop-color="#00ff85" stop-opacity=".45"/></linearGradient>
+<linearGradient id="g3" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff2882" stop-opacity="0"/><stop offset="1" stop-color="#ff2882" stop-opacity=".5"/></linearGradient></defs>
+<polygon points="980,300 1170,0 1240,0 1050,300" fill="url(#g1)"/>
+<polygon points="1130,300 1320,0 1365,0 1175,300" fill="url(#g2)"/>
+<polygon points="1270,300 1460,0 1540,0 1350,300" fill="url(#g3)"/>
+<polygon points="1410,300 1600,15.0 1600,135.0 1480,300" fill="#ffffff" fill-opacity=".06"/>
+<line x1="700" y1="300" x2="890" y2="0" stroke="#ffffff" stroke-opacity="0.030" stroke-width="2"/>
+<line x1="726" y1="300" x2="916" y2="0" stroke="#ffffff" stroke-opacity="0.038" stroke-width="2"/>
+<line x1="752" y1="300" x2="942" y2="0" stroke="#ffffff" stroke-opacity="0.046" stroke-width="2"/>
+<line x1="778" y1="300" x2="968" y2="0" stroke="#ffffff" stroke-opacity="0.054" stroke-width="2"/>
+<line x1="804" y1="300" x2="994" y2="0" stroke="#ffffff" stroke-opacity="0.062" stroke-width="2"/>
+<line x1="830" y1="300" x2="1020" y2="0" stroke="#ffffff" stroke-opacity="0.070" stroke-width="2"/>
+<line x1="856" y1="300" x2="1046" y2="0" stroke="#ffffff" stroke-opacity="0.078" stroke-width="2"/>
+<line x1="882" y1="300" x2="1072" y2="0" stroke="#ffffff" stroke-opacity="0.086" stroke-width="2"/>
+<line x1="908" y1="300" x2="1098" y2="0" stroke="#ffffff" stroke-opacity="0.094" stroke-width="2"/>
+</svg>

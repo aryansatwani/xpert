@@ -1,0 +1,16 @@
+# private: accounts, sessions, per-user settings
+users.json
+secret.key
+userdata/
+uefa/
+config.json
+mappings.json
+allowed_emails.txt
+# runtime history and build output
+track/
+fpledge.zip
+# downloaded data (re-fetched automatically)
+cache/
+__pycache__/
+*.pyc
+.env

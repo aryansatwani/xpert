@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XPERT</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@700&family=Barlow+Condensed:wght@600;700;800&family=Inter:wght@400;500;600;700&family=Titillium+Web:wght@400;600;700;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body data-comp="fpl">
+<header class="top">
+  <div class="wrap top-inner">
+    <div class="brand">
+      <img class="brand-logo" src="/static/favicon.svg" alt="">
+      <div>
+        <div class="brand-name">XPERT</div>
+        <div class="brand-sub" id="brandSub">Fantasy, by the numbers</div>
+        <div id="userBox" class="userbox"></div>
+      </div>
+      <div class="comp-switch" role="tablist" aria-label="Competition">
+        <button type="button" data-comp="fpl" class="on" title="Premier League · FPL">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#37003c"/><path d="M12 5.2l3 2.2-1.1 3.6h-3.8L9 7.4z M6.3 11.3l2.6-.4 1.2 3.4-2 2.4-2.4-1.6z M17.7 11.3l.6 3.8-2.4 1.6-2-2.4 1.2-3.4z" fill="#00ff85"/></svg>
+          <span>FPL</span></button>
+        <button type="button" data-comp="ucl" title="Champions League · UCL Fantasy">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#0a1a5c"/><g fill="#fff">
+            <path d="M12 3.6l.7 1.5 1.6.2-1.2 1.1.3 1.6-1.4-.8-1.4.8.3-1.6-1.2-1.1 1.6-.2z"/><path d="M18.4 8.1l.7 1.5 1.6.2-1.2 1.1.3 1.6-1.4-.8-1.4.8.3-1.6-1.2-1.1 1.6-.2z"/>
+            <path d="M5.6 8.1l.7 1.5 1.6.2-1.2 1.1.3 1.6-1.4-.8-1.4.8.3-1.6-1.2-1.1 1.6-.2z"/><path d="M15.9 15.6l.7 1.5 1.6.2-1.2 1.1.3 1.6-1.4-.8-1.4.8.3-1.6-1.2-1.1 1.6-.2z"/>
+            <path d="M8.1 15.6l.7 1.5 1.6.2-1.2 1.1.3 1.6-1.4-.8-1.4.8.3-1.6-1.2-1.1 1.6-.2z"/></g></svg>
+          <span>UCL</span></button>
+        <button type="button" data-comp="f1" title="Formula 1 · F1 Fantasy">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#15151e"/><g fill="#fff">
+            <rect x="6" y="6" width="3" height="3"/><rect x="12" y="6" width="3" height="3"/><rect x="9" y="9" width="3" height="3"/><rect x="15" y="9" width="3" height="3"/>
+            <rect x="6" y="12" width="3" height="3"/><rect x="12" y="12" width="3" height="3"/><rect x="9" y="15" width="3" height="3"/><rect x="15" y="15" width="3" height="3"/></g>
+            <path d="M4 19.5h16" stroke="#e10600" stroke-width="2"/></svg>
+          <span>F1</span></button>
+      </div>
+    </div>
+    <form id="controls" class="controls not-f1">
+      <label>Team ID<input id="teamId" inputmode="numeric" placeholder="e.g. 1234567"></label>
+      <label>Horizon
+        <select id="horizon">
+          <option>3</option><option>4</option><option>5</option><option selected>6</option><option>8</option><option>10</option>
+        </select>
+      </label>
+      <label>Free transfers
+        <select id="ftOverride"><option value="">Auto</option><option>0</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select>
+      </label>
+      <button type="button" id="editSquad" class="btn btn-ghost" hidden>Edit UCL squad</button>
+      <button type="submit" class="btn btn-primary">Analyse</button>
+      <button type="button" id="refresh" class="btn btn-ghost" title="Re-download everything that can change (prices, news, stats, match logs). Historical data is kept.">Refresh data</button>
+      <div id="lastRefresh" class="refresh-note"></div>
+    </form>
+  </div>
+  <nav class="tabs wrap not-f1">
+    <button data-tab="team" class="active">My Team</button>
+    <button data-tab="transfers">Transfers</button>
+    <button data-tab="planner">Planner</button>
+    <button data-tab="live">Live</button>
+    <button data-tab="players">Players</button>
+    <button data-tab="prices">Prices</button>
+    <button data-tab="elite">Top 10k</button>
+    <button data-tab="news">Team News</button>
+    <button data-tab="bestxi">Best XI</button>
+    <button data-tab="chips">Chips</button>
+    <button data-tab="insights">Insights</button>
+    <button data-tab="managers">Managers</button>
+    <button data-tab="track">Track record</button>
+    <button data-tab="fixtures">Fixtures</button>
+    <button data-tab="league">Mini-League</button>
+  </nav>
+  <form id="f1Controls" class="controls only-f1 wrap" style="padding-bottom:10px" onsubmit="return false">
+    <label>Plan ahead
+      <select id="f1Horizon" title="How many races to plan for"><option value="1">1 race</option><option value="2">2 races</option><option value="3" selected>3 races</option><option value="4">4 races</option><option value="5">5 races</option><option value="7">rest of season</option></select>
+    </label>
+    <label>Free transfers
+      <select id="f1Ft"><option value="">Auto (2)</option><option>0</option><option>1</option><option>2</option><option>3</option></select>
+    </label>
+    <label class="switch" title="Write every recommendation in plain English, no jargon">
+      <span>Explain simply</span>
+      <input type="checkbox" id="f1Simple" checked><i></i>
+    </label>
+    <button type="button" id="f1Go" class="btn btn-primary">Analyse</button>
+    <button type="button" id="f1Refresh" class="btn btn-ghost" title="Re-download prices, results and the calendar">Refresh data</button>
+  </form>
+  <nav class="tabs wrap only-f1" id="f1Tabs">
+    <button data-f1tab="hub" class="active">Race hub</button>
+    <button data-f1tab="team">My team</button>
+    <button data-f1tab="calendar">Calendar</button>
+    <button data-f1tab="drivers">Drivers &amp; teams</button>
+    <button data-f1tab="circuits">Circuits</button>
+    <button data-f1tab="grid">Grid simulator</button>
+    <button data-f1tab="best">Best teams</button>
+    <button data-f1tab="chips">Chips</button>
+    <button data-f1tab="track">Track record</button>
+  </nav>
+  <div class="stripe"></div>
+</header>
+
+<main class="wrap not-f1">
+  <div id="status" class="status" hidden></div>
+
+  <section id="tab-team" class="tab">
+    <div id="squadBuilder" hidden></div>
+    <div id="teamEmpty" class="empty">
+      <h2>Enter your FPL Team ID</h2>
+      <p>Find it on the FPL site: <b>Points</b> tab → the number in the URL <code>/entry/<b>1234567</b>/event/…</code></p>
+    </div>
+    <div id="teamBody" hidden>
+      <div id="teamTiles" class="tiles"></div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-h"><h3>Squad &amp; verdicts</h3><span class="muted" id="pickNote"></span></div>
+          <div id="pitch" class="pitch"></div>
+        </div>
+        <div class="card">
+          <div class="card-h"><h3>Player-by-player</h3><span class="muted">Click a player on the pitch</span></div>
+          <div id="playerDetail" class="detail"><p class="muted">Select a player to see why they're a hold or a sell.</p></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><h3>Projected points by gameweek</h3><span class="muted">Fixture colours: attackers → expected goals, GK/DEF → clean-sheet odds · cards show xP next · xP horizon</span></div>
+        <div class="scroll"><table id="squadTable" class="tbl"></table></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-transfers" class="tab" hidden>
+    <div class="filters card"><label style="color:var(--ink);font-size:14px"><input type="checkbox" id="diffMode"> <b>Differential mode</b></label>
+      <span class="muted">Favour players the top 1k don't own, to climb ranks faster. Projections you see stay the same; only the recommendations change. Off = pure expected points.</span></div>
+    <div id="advice" class="banner"></div>
+    <div id="scenarios" class="scenarios"></div>
+    <div id="drill" class="card" hidden></div>
+    <div class="card">
+      <div class="card-h"><h3>Recommended XI next gameweek</h3><span class="muted" id="xiNote"></span></div>
+      <div id="xiPitch" class="pitch"></div>
+    </div>
+    <div class="card">
+      <div class="card-h"><h3>Locks &amp; bans</h3><span class="muted">Set from the Players tab; applied on the next Analyse</span></div>
+      <div id="lockBan" class="chips"></div>
+    </div>
+  </section>
+
+  <section id="tab-players" class="tab" hidden>
+    <div class="filters card">
+      <input id="fSearch" placeholder="Search player">
+      <select id="fPos"><option value="">All positions</option><option>GKP</option><option>DEF</option><option>MID</option><option>FWD</option></select>
+      <select id="fTeam"><option value="">All teams</option></select>
+      <label>Max £<input id="fPrice" type="number" step="0.1" min="3.5" max="16" value="16"></label>
+      <label>Min mins<input id="fMins" type="number" step="45" min="0" value="90"></label>
+      <select id="fView">
+        <option value="proj">View: projections</option>
+        <option value="att">View: attacking underlying</option>
+        <option value="def">View: defensive underlying</option>
+        <option value="load">View: workload, role &amp; load resilience</option>
+      </select>
+    </div>
+    <div class="card"><div class="scroll"><table id="playersTable" class="tbl sortable"></table></div></div>
+  </section>
+
+  <section id="tab-chips" class="tab" hidden>
+    <div id="chipsEmpty" class="empty">
+      <h2>Chip planner</h2>
+      <p>Simulates Wildcard, Free Hit, Bench Boost and Triple Captain in every gameweek of the current chip window.</p>
+      <button id="planChips" class="btn btn-primary">Plan my chips</button>
+      <p class="muted">Takes ~30 seconds. Load a mini-league first to factor in rivals' chips.</p>
+    </div>
+    <div id="chipsBody" hidden>
+      <div id="chipsBanner" class="banner"></div>
+      <div id="chipCards" class="scenarios"></div>
+      <div class="card">
+        <div class="card-h"><h3>Chip value by gameweek</h3><span class="muted" id="chipsNote"></span></div>
+        <div class="scroll"><table id="chipGrid" class="tbl"></table></div>
+      </div>
+      <div class="grid-2">
+        <div class="card"><div class="card-h"><h3 id="fhTitle">Free Hit squad</h3></div><div id="fhPitch" class="pitch"></div></div>
+        <div class="card"><div class="card-h"><h3 id="wcTitle">Wildcard moves</h3></div><div id="wcMoves"></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-planner" class="tab" hidden><div id="plannerBody"></div></section>
+
+  <section id="tab-track" class="tab" hidden><div id="trackBody"></div></section>
+
+  <section id="tab-live" class="tab" hidden>
+    <div class="filters card"><button id="liveRefresh" class="btn btn-primary">Update live scores</button>
+      <span class="muted">Live points include provisional bonus (top 3 BPS in each match) until FPL confirms it. Data is at most a minute old.</span></div>
+    <div id="liveBody"></div>
+  </section>
+
+  <section id="tab-prices" class="tab" hidden>
+    <div class="filters card">
+      <select id="prScope"><option value="">All players</option><option value="mine">My squad</option><option value="recs">My transfer targets</option></select>
+      <select id="prPos"><option value="">All positions</option><option>GKP</option><option>DEF</option><option>MID</option><option>FWD</option></select>
+      <span class="muted">From FPL's own price-change progress (−100% = fall due, +100% = rise due) and its projections for the next three price updates.</span>
+    </div>
+    <div id="pricesBody"></div>
+  </section>
+
+  <section id="tab-elite" class="tab" hidden><div id="eliteBody"></div></section>
+
+  <section id="tab-news" class="tab" hidden><div id="newsBody"></div></section>
+
+  <section id="tab-bestxi" class="tab" hidden><div id="bestxiBody"></div></section>
+
+  <section id="tab-insights" class="tab" hidden>
+    <div class="filters card">
+      <select id="iScope"><option value="">All players</option><option value="mine">My squad only</option></select>
+      <select id="iPos"><option value="">All positions</option><option>GKP</option><option>DEF</option><option>MID</option><option>FWD</option></select>
+      <select id="iTeam"><option value="">All teams</option></select>
+      <label>Max £<input id="iPrice" type="number" step="0.5" min="4" max="16" value="16"></label>
+      <label>Min mins (season)<input id="iMins" type="number" step="90" min="0" value="0"></label>
+      <input id="iSearch" list="iPlayers" placeholder="Highlight / pick a player">
+      <datalist id="iPlayers"></datalist>
+      <button id="iReset" class="mini-btn" type="button">Reset</button>
+      <span class="muted">Filters apply to every player chart and table below. Hover marks for details; "Show data" gives the table.</span>
+    </div>
+    <div id="insightTiles" class="tiles"></div>
+    <div id="insightGrid" class="insights"></div>
+  </section>
+
+  <section id="tab-managers" class="tab" hidden>
+    <div class="filters card">
+      <select id="mTeam"><option value="">All clubs</option></select>
+      <label><input type="checkbox" id="mNew"> New managers only (&lt; 6 months)</label>
+      <label><input type="checkbox" id="mMine"> Clubs in my squad</label>
+      <span class="muted">Built from each manager's last ~60 league matches (top-5 European leagues, via Understat lineups) + actual FPL points from past PL seasons. First load takes ~1 minute.</span>
+    </div>
+    <div class="card">
+      <div class="card-h"><h3>Every manager at a glance</h3><span class="muted">Click a row for the full profile. "Standout roles" = positions that produce far more goals + assists per 90 than the league norm under this manager.</span></div>
+      <div class="scroll"><table id="mgrTable" class="tbl"></table></div>
+    </div>
+    <div id="mgrDetail"></div>
+  </section>
+
+  <section id="tab-fixtures" class="tab" hidden>
+    <div class="filters card">
+      <select id="fxMode">
+        <option value="att">Attack view (for attackers)</option>
+        <option value="def">Defence view (for GK/DEF)</option>
+      </select>
+      <span class="muted">Sorted easiest run first. Hover a fixture for the numbers. ⚡ = straight after a midweek/international game.</span>
+    </div>
+    <div class="card fdr-key">
+      <div class="fdr-scale">
+        <span class="fx" style="background:#00ff85;color:#37003c">1 · Very easy</span>
+        <span class="fx" style="background:#9dffcf;color:#37003c">2 · Easy</span>
+        <span class="fx" style="background:#ece4ee;color:#37003c">3 · Average</span>
+        <span class="fx" style="background:#ff8fb6;color:#37003c">4 · Hard</span>
+        <span class="fx" style="background:#e90052;color:#fff">5 · Very hard</span>
+      </div>
+      <p class="muted">Difficulty is measured against <b>each team's own average</b>, using only the opponent and the venue — not how good the team itself is.
+        <b>Attack view:</b> how many goals this opponent at this venue lets the team score vs its usual rate (1 = 25%+ more, 5 = 20%+ fewer).
+        <b>Defence view:</b> the same for goals conceded. Opponent strength comes from xG and xG conceded (this season, blended with last season), with a home boost of ±10%.
+        So a strong side can still face a "hard" fixture, and the same opponent can be green in one view and red in the other — e.g. a team that concedes plenty of chances but also creates a lot.</p>
+    </div>
+    <div class="card"><div class="scroll"><table id="fixturesTable" class="tbl ticker"></table></div></div>
+  </section>
+
+  <section id="tab-league" class="tab" hidden>
+    <div class="filters card">
+      <select id="leagueSel"><option value="">Choose a mini-league…</option></select>
+      <input id="leagueId" inputmode="numeric" placeholder="or league ID">
+      <button id="loadLeague" class="btn btn-primary">Load league</button>
+    </div>
+    <div id="leagueBody" hidden>
+      <div id="strategy" class="banner"></div>
+      <div class="card">
+        <div class="card-h"><h3 id="leagueName">Standings</h3><span class="muted">Projections assume each manager keeps their current XI &amp; captain</span></div>
+        <div class="scroll"><table id="standings" class="tbl"></table></div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-h"><h3>Threats</h3><span class="muted">High league ownership you don't have</span></div>
+          <table id="threats" class="tbl"></table>
+        </div>
+        <div class="card">
+          <div class="card-h"><h3>Your differentials</h3><span class="muted">Where you gain if they haul</span></div>
+          <table id="diffs" class="tbl"></table>
+        </div>
+      </div>
+      <div id="rivalDetail" class="card" hidden></div>
+    </div>
+  </section>
+</main>
+
+<main class="wrap only-f1" id="f1Main">
+  <div id="f1Status" class="status" hidden></div>
+  <section id="f1-hub" class="f1tab"></section>
+  <section id="f1-team" class="f1tab" hidden></section>
+  <section id="f1-calendar" class="f1tab" hidden></section>
+  <section id="f1-drivers" class="f1tab" hidden></section>
+  <section id="f1-circuits" class="f1tab" hidden></section>
+  <section id="f1-grid" class="f1tab" hidden></section>
+  <section id="f1-best" class="f1tab" hidden></section>
+  <section id="f1-chips" class="f1tab" hidden></section>
+  <section id="f1-track" class="f1tab" hidden></section>
+</main>
+
+<footer class="wrap foot muted not-f1">
+  Data: official FPL API, Understat, FotMob (all competitions) &amp; ESPN (cup/European fixtures). <span id="sources"></span><br>
+  Expected points are model estimates, not guarantees. ⚡ = fixture straight after a midweek/international game.
+</footer>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="/static/app.js"></script>
+<script src="/static/insights.js"></script>
+<script src="/static/managers.js"></script>
+<script src="/static/planner.js"></script>
+<script src="/static/extras.js"></script>
+<script src="/static/ucl.js"></script>
+<script src="/static/f1.js"></script>
+<footer class="wrap foot muted only-f1">
+  Data: official F1 Fantasy feeds (prices, points, calendar) &amp; Jolpica/Ergast (every race since 2014). Track maps: bacinger/f1-circuits. Flags: flagcdn.com.<br>
+  Projections come from simulating each race weekend 4,000 times. They are estimates, not guarantees.
+</footer>
+</body>
+</html>
