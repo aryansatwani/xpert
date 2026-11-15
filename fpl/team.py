@@ -104,7 +104,8 @@ def _verdict(p, best_alt, bank, sell, weights):
     return {"verdict": v, "gap": round(gap, 2), "alt": best_alt["id"] if best_alt else None, "reasons": reasons}
 
 
-def analyse(entry_id, model, ft_override=None, hit_cost=4, locked=(), banned=(), with_scenarios=True, opt_players=None):
+def analyse(entry_id, model, ft_override=None, hit_cost=4, locked=(), banned=(), with_scenarios=True, opt_players=None,
+            max_k=None):
     players = model["players"]
     by_id = {p["id"]: p for p in players}
     weights = model["weights"]
@@ -133,11 +134,11 @@ def analyse(entry_id, model, ft_override=None, hit_cost=4, locked=(), banned=(),
                       "sell_price": sell[p["id"]] / 10, **_verdict(p, best, bank, sell, weights)})
 
     scenarios = []
-    # every transfer count up to the free transfers available, plus one that costs a hit (max 6)
-    max_k = min(max(3, ft + 1), 6)
+    # one card per exact transfer count: every free transfer, plus at least one hit (more if asked, max 8)
+    max_k = scenario_count(ft, max_k)
     for k in (range(max_k + 1) if with_scenarios else ()):
         r = optimise(opt_players or players, squad_ids, sell, bank, ft, weights, max_transfers=k,
-                     hit_cost=hit_cost, locked=locked, banned=banned)
+                     hit_cost=hit_cost, locked=locked, banned=banned, exact_transfers=True)
         if r:
             r["max_transfers"] = k
             scenarios.append(r)
@@ -160,6 +161,15 @@ def analyse(entry_id, model, ft_override=None, hit_cost=4, locked=(), banned=(),
         "squad_value": round((sum(sell.values()) + bank) / 10, 1),
         "squad": squad, "scenarios": scenarios, "best": best, "advice": advice,
     }
+
+
+MAX_SCENARIO = 8
+
+
+def scenario_count(ft, requested=None):
+    """Highest transfer count to show a card for: all free transfers plus one hit, or what the user asked for."""
+    k = max(3, ft + 1, requested or 0)
+    return min(k, MAX_SCENARIO)
 
 
 def _pair(out_ids, in_ids, by_id):

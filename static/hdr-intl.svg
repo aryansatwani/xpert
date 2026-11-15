@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 300" preserveAspectRatio="xMaxYMid slice">
+<defs>
+  <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+    <stop offset="0" stop-color="#f5d36b" stop-opacity="0.45"/>
+    <stop offset="0.45" stop-color="#e8b422" stop-opacity="0.12"/>
+    <stop offset="1" stop-color="#e8b422" stop-opacity="0"/>
+  </radialGradient>
+  <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#fff1b8"/><stop offset="0.5" stop-color="#e8b422"/><stop offset="1" stop-color="#9c6f06"/>
+  </linearGradient>
+</defs>
+<!-- pitch lines -->
+<g fill="none" stroke="#ffffff" stroke-opacity="0.07" stroke-width="2">
+  <circle cx="1080" cy="320" r="120"/><line x1="1080" y1="0" x2="1080" y2="300"/>
+  <rect x="1380" y="120" width="260" height="240"/><rect x="1460" y="200" width="180" height="160"/>
+</g>
+<!-- confetti -->
+<g fill="#f5d36b" fill-opacity="0.35">
+  <rect x="980" y="40" width="6" height="12" rx="1" transform="rotate(25 980 40)"/><rect x="1180" y="70" width="5" height="10" rx="1" transform="rotate(-30 1180 70)"/>
+  <rect x="1250" y="30" width="6" height="12" rx="1" transform="rotate(60 1250 30)"/><rect x="1520" y="50" width="5" height="11" rx="1" transform="rotate(-15 1520 50)"/>
+  <rect x="1120" y="160" width="5" height="10" rx="1" transform="rotate(40 1120 160)"/>
+</g>
+<g fill="#33d69f" fill-opacity="0.3">
+  <rect x="1040" y="100" width="5" height="11" rx="1" transform="rotate(-40 1040 100)"/><rect x="1460" y="90" width="6" height="12" rx="1" transform="rotate(20 1460 90)"/>
+</g>
+<!-- an original trophy silhouette -->
+<circle cx="1320" cy="150" r="160" fill="url(#glow)"/>
+<g opacity="0.55">
+  <path d="M1262 60 h116 v34 c0 40 -24 70 -58 80 c-34 -10 -58 -40 -58 -80 z" fill="url(#gold)"/>
+  <path d="M1262 76 h-30 c0 30 14 48 38 52 M1378 76 h30 c0 30 -14 48 -38 52" fill="none" stroke="#e8b422" stroke-width="7"/>
+  <rect x="1310" y="172" width="20" height="42" fill="url(#gold)"/>
+  <rect x="1282" y="214" width="76" height="26" rx="5" fill="url(#gold)"/>
+  <circle cx="1320" cy="96" r="18" fill="#06392b" fill-opacity="0.5"/>
+</g>
+</svg>

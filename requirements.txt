@@ -8,3 +8,4 @@ highspy
 
 waitress
 curl_cffi
+scikit-learn==1.9.1

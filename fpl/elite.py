@@ -93,6 +93,8 @@ def summarise(entries, picks_now, picks_prev, by_id):
         "own_map": {i: round(100 * c / n, 1) for i, c in own.items()},
         "chips": {k: round(100 * v / n, 1) for k, v in chips.items()},
         "transfers_in": rows(t_in, 15), "transfers_out": rows(t_out, 15),
+        "in_map": {i: round(100 * c / n, 1) for i, c in t_in.items()},
+        "out_map": {i: round(100 * c / n, 1) for i, c in t_out.items()},
         "avg_transfers": round(moved / len(transfers_made), 2) if transfers_made else None,
         "hit_takers_pct": round(100 * sum(1 for h in hits if h > 0) / len(hits), 1) if hits else None,
         "rolled_pct": round(100 * sum(1 for t in transfers_made if t == 0) / len(transfers_made), 1) if transfers_made else None,

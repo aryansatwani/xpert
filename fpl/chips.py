@@ -9,6 +9,7 @@ Mini-league edge discounts each gain by how likely rivals holding the same chip 
 same week (rivals cluster on the obviously best weeks), so less crowded weeks can win on differential.
 """
 from concurrent.futures import ThreadPoolExecutor
+from itertools import permutations
 
 from .optimizer import CHIP_POOL, optimise
 from .rivals import CHIP_LABEL, chips_left
@@ -139,10 +140,201 @@ def plan(model, team_analysis, league=None):
             if best else "No gameweeks in range.",
         })
 
+    try:
+        strat = strategy(model, opt, squad_ids, sell, bank, ft, span, available, {t: solved[t][0] for t in span})
+    except Exception as e:  # the per-chip view above still works without it
+        print("[chips] strategy failed:", e, flush=True)
+        strat = None
+
     return {"available": available, "window_end": window_end, "weeks": weeks, "recommendations": recs,
+            "strategy": strat,
             "has_league": bool(rivals), "next_gw": next_gw,
             "future_sets": [{"chip": CHIP_LABEL.get(c["name"], c["name"]), "start": c["start"], "stop": c["stop"]}
                             for c in model["chips"] if c["start"] > next_gw]}
+
+
+# ------------------------------------------------------------------ joint chip strategy
+WC_BENCH_READY = 0.4   # bench weight for a Wildcard built to be Bench-Boosted soon after
+TC_BUY_COST = 4.0      # bringing in a Triple Captain target you don't own: charged as a hit (conservative)
+TOP_STRATEGIES = 3
+
+
+def _week_values(by_id, ids, t):
+    """XI + captain points, bench points and captain points for one squad in gameweek index t."""
+    squad = [by_id[i] for i in ids if i in by_id]
+    xi, bench = best_xi(squad, t)
+    cap = max(xi, key=lambda p: p["xp"][t]) if xi else None
+    cap_pts = cap["xp"][t] if cap else 0.0
+    return {"xi": sum(p["xp"][t] for p in xi) + cap_pts, "bench": sum(p["xp"][t] for p in bench),
+            "cap": cap_pts, "cap_id": cap["id"] if cap else None}
+
+
+def _roll(model, opt, ids, sell, bank, ft, t0):
+    """Normal play from gameweek index t0: each week make the transfers (and hits) the optimiser wants, then roll.
+    Returns the squad held each week, the moves made, and the state at the start of each week."""
+    by_id = {p["id"]: p for p in model["players"]}
+    T = len(model["gws"])
+    ids, sell = list(ids), dict(sell)
+    path, moves, state = {}, {}, {}
+    for t in range(t0, T):
+        state[t] = (list(ids), dict(sell), bank, ft)
+        w = [DECAY ** (k - t) if k >= t else 0.0 for k in range(T)]
+        r = opt(model["players"], ids, sell, bank, ft, w, hit_cost=4)
+        used = 0
+        if r:
+            for i in r["in"]:
+                sell[i] = by_id[i]["now_cost"]
+            ids, bank, used = r["squad"], r["bank_after"], len(r["in"])
+            moves[t] = {"out": r["out"], "in": r["in"], "hits": r["hits"]}
+        path[t] = list(ids)
+        ft = min(5, max(ft - used, 0) + 1)
+    return path, moves, state
+
+
+def strategy(model, opt, squad_ids, sell, bank, ft, span, available, fh_by_t):
+    """Plan every available chip together instead of one at a time.
+
+    The squad is simulated forward with normal transfers. For each possible Wildcard week (a plain Wildcard and one
+    built with a stronger bench, ready for a Bench Boost) the squad switches to the Wildcard team from then on.
+    Bench Boost, Triple Captain and Free Hit are then placed on separate weeks, each valued against the squad you'd
+    actually own that week (a Bench Boost after a Wildcard counts the Wildcard bench; a Triple Captain can be a
+    player you'd buy for it). Every combination is scored by total expected points; one chip per gameweek.
+    """
+    by_id = {p["id"]: p for p in model["players"]}
+    T = len(model["gws"])
+    have = [c for c in ("WC", "FH", "BB", "TC") if c in available]
+    if not have or not span:
+        return None
+
+    base_path, base_moves, base_state = _roll(model, opt, squad_ids, sell, bank, ft, 0)
+
+    def wc_solve(arg):
+        w0, bw = arg
+        ids, s, b, _ = base_state[w0]
+        w = [DECAY ** (k - w0) if w0 <= k < w0 + WC_SPAN else 0.0 for k in range(T)]
+        return arg, opt(model["players"], ids, s, b, 15, w, max_transfers=15, hit_cost=0, bench_weight=bw)
+
+    wc_opts = [(w0, bw) for w0 in span for bw in (0.1, WC_BENCH_READY)] if "WC" in have else []
+    with ThreadPoolExecutor(4) as ex:
+        wc_res = dict(ex.map(wc_solve, wc_opts))
+
+    base_vals = {t: _week_values(by_id, base_path[t], t) for t in range(T)}
+    hits = {t: base_moves.get(t, {}).get("hits", 0) * 4 for t in range(T)}
+    paths = {None: (base_path, base_vals)}
+    for (w0, bw), r in wc_res.items():
+        if not r:
+            continue
+        p = {t: (base_path[t] if t < w0 else r["squad"]) for t in range(T)}
+        v = {t: (base_vals[t] if t < w0 else _week_values(by_id, p[t], t)) for t in range(T)}
+        paths[(w0, bw)] = (p, v)
+
+    # best captain in the whole game each week: a Triple Captain target worth buying for
+    pool = [p for p in model["players"] if p["status"] != "u"]
+    top = {t: max(pool, key=lambda p: p["xp"][t]) for t in span}
+
+    def tc_gain(path, vals, t):
+        own = (vals[t]["cap"], vals[t]["cap_id"], False)
+        star = top[t]
+        if star["id"] not in path[t] and star["xp"][t] - TC_BUY_COST > own[0]:
+            return star["xp"][t] - TC_BUY_COST, star["id"], True
+        return own
+
+    fh_obj = {t: (r["objective"] if r else None) for t, r in fh_by_t.items()}
+    others = [c for c in ("BB", "TC", "FH") if c in have]
+    no_chip_total = sum(base_vals[t]["xi"] for t in range(T)) - sum(hits.values())
+
+    plans = []
+    for key, (path, vals) in paths.items():
+        if "WC" in have and key is None:
+            continue  # a Wildcard you hold expires at the window's end, so every plan plays it
+        w0 = key[0] if key else None
+        base = sum(vals[t]["xi"] for t in range(T)) - sum(hits[t] for t in range(T) if w0 is None or t < w0)
+        tc = {t: tc_gain(path, vals, t) for t in span}
+        free_weeks = [t for t in span if t != w0]
+        for weeks in permutations(free_weeks, len(others)):
+            gains, total = {}, base
+            for chip, t in zip(others, weeks):
+                extra = None
+                if chip == "BB":
+                    g = vals[t]["bench"]
+                elif chip == "TC":
+                    g, pid, buy = tc[t]
+                    extra = {"player": pid, "buy": buy}
+                else:
+                    g = max((fh_obj[t] or 0) - vals[t]["xi"], 0.0)
+                gains[chip] = (t, g, extra)
+                total += g
+            plans.append((total, key, gains))
+
+    plans.sort(key=lambda x: -x[0])
+    out, seen = [], set()
+    for total, key, gains in plans:
+        sig = (key[0] if key else None,) + tuple(sorted((c, v[0]) for c, v in gains.items()))
+        if sig in seen:
+            continue
+        seen.add(sig)
+        out.append(_describe(model, by_id, total, key, gains, paths[key], base_moves, wc_res.get(key), no_chip_total))
+        if len(out) >= TOP_STRATEGIES:
+            break
+
+    # where each chip lands when judged alone against today's squad (the per-chip table), for contrast
+    isolated = {}
+    for chip in others:
+        def alone(t):
+            if chip == "BB":
+                return base_vals[t]["bench"]
+            if chip == "TC":
+                return tc_gain(base_path, base_vals, t)[0]
+            return (fh_obj[t] or 0) - base_vals[t]["xi"]
+        isolated[chip] = model["gws"][max(span, key=alone)]
+    return {"plans": out, "no_chip_total": round(no_chip_total, 1), "chips": have, "isolated_best_gw": isolated,
+            "weeks": [model["gws"][t] for t in range(T)], "wc_span": WC_SPAN, "tc_buy_cost": TC_BUY_COST}
+
+
+def _describe(model, by_id, total, key, gains, path_vals, base_moves, wc, no_chip_total):
+    path, vals = path_vals
+    T = len(model["gws"])
+    nm = lambda i: by_id[i]["name"]
+    w0, bw = key if key else (None, None)
+    chip_at = {v[0]: c for c, v in gains.items()}
+    if w0 is not None:
+        chip_at[w0] = "WC"
+    timeline = []
+    for t in range(T):
+        c = chip_at.get(t)
+        row = {"gw": model["gws"][t], "chip": c, "xp": round(vals[t]["xi"], 1), "moves": []}
+        if c == "WC" and wc:
+            row["moves"] = [{"out": o, "in": i} for o, i in zip(wc["out"], wc["in"])]
+        elif (w0 is None or t < w0) and t in base_moves:
+            mv = base_moves[t]
+            row["moves"] = [{"out": o, "in": i} for o, i in zip(mv["out"], mv["in"])]
+            row["hits"] = mv["hits"]
+        if c in gains:
+            row["chip_gain"] = round(gains[c][1], 1)
+        if c == "TC":
+            row["chip_player"] = gains["TC"][2]["player"]
+            row["tc_buy"] = gains["TC"][2]["buy"]
+        if c == "BB":
+            row["bench"] = [p["id"] for p in best_xi([by_id[i] for i in path[t]], t)[1]]
+        timeline.append(row)
+
+    steps = []
+    for t in sorted(chip_at):
+        c, gw = chip_at[t], model["gws"][t]
+        if c == "WC":
+            n = len(wc["in"]) if wc else 0
+            steps.append(f"GW{gw} Wildcard ({n} changes{', bench built for Bench Boost' if bw == WC_BENCH_READY else ''})")
+        elif c == "BB":
+            steps.append(f"GW{gw} Bench Boost (+{gains['BB'][1]:.1f}{', on the Wildcard bench' if w0 is not None and t > w0 else ''})")
+        elif c == "TC":
+            ex = gains["TC"][2]
+            steps.append(f"GW{gw} Triple Captain {'(buy) ' if ex['buy'] else ''}{nm(ex['player'])} (+{gains['TC'][1]:.1f})")
+        elif c == "FH":
+            steps.append(f"GW{gw} Free Hit (+{gains['FH'][1]:.1f})")
+    return {"total": round(total, 1), "gain_vs_no_chips": round(total - no_chip_total, 1),
+            "wc_gw": model["gws"][w0] if w0 is not None else None, "wc_bench_ready": bw == WC_BENCH_READY,
+            "chips": {c: model["gws"][t] for t, c in chip_at.items()},
+            "summary": " -> ".join(steps), "timeline": timeline}
 
 
 def _spread_note(gains, best):

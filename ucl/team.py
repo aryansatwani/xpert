@@ -1,10 +1,10 @@
 """UCL squad analysis. UEFA only reveals a user's team after logging in to UEFA, so the squad is entered once
 in the app (squad builder) and saved to the user's account."""
 from fpl.optimizer import CHIP_POOL, optimise
-from fpl.team import _pair, _transfer_advice, _verdict
+from fpl.team import _pair, _transfer_advice, _verdict, scenario_count
 
 
-def analyse(model, squad_cfg, hit_cost=4, locked=(), banned=(), with_scenarios=True, opt_players=None):
+def analyse(model, squad_cfg, hit_cost=4, locked=(), banned=(), with_scenarios=True, opt_players=None, max_k=None):
     players = model["players"]
     by_id = {p["id"]: p for p in players}
     rules = model["rules"]
@@ -36,9 +36,9 @@ def analyse(model, squad_cfg, hit_cost=4, locked=(), banned=(), with_scenarios=T
 
     scenarios = []
     if with_scenarios:
-        for k in range(0, min(max(3, ft + 1), 6) + 1):
+        for k in range(0, scenario_count(ft, max_k) + 1):
             r = optimise(opt_players or players, squad_ids, sell, bank, ft, weights, max_transfers=k, hit_cost=hit_cost,
-                         locked=locked, banned=banned, team_limit=rules["team_limit"])
+                         locked=locked, banned=banned, team_limit=rules["team_limit"], exact_transfers=True)
             if r:
                 r["max_transfers"] = k
                 scenarios.append(r)

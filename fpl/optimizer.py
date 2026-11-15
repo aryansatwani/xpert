@@ -28,11 +28,12 @@ def _pool(players, squad_ids, weights, locked=(), banned=(), sizes=None):
 
 def optimise(players, squad_ids, sell_prices, bank, free_transfers, weights,
              max_transfers=None, hit_cost=4, locked=(), banned=(), bench_weight=BENCH_WEIGHT, pool_sizes=None,
-             team_limit=3):
+             team_limit=3, exact_transfers=False):
     """
     squad_ids: current 15 element ids; sell_prices: {id: selling price in tenths}; bank in tenths.
     weights: one per projected GW; GWs with weight 0 are ignored (lets chips evaluate single weeks).
     bench_weight: 1.0 simulates Bench Boost (bench points count fully).
+    exact_transfers: make exactly max_transfers transfers (scenario cards), not up to that many.
     Returns dict with transfers, xi/captain per GW and objective.
     """
     squad_ids = set(squad_ids)
@@ -63,7 +64,10 @@ def optimise(players, squad_ids, sell_prices, bank, free_transfers, weights,
         prob += pulp.lpSum(x[p["id"]] for p in pool if p["team"] == team) <= team_limit
     prob += hits >= transfers_in - free_transfers
     if max_transfers is not None:
-        prob += transfers_in <= max_transfers
+        if exact_transfers:
+            prob += transfers_in == max_transfers
+        else:
+            prob += transfers_in <= max_transfers
     for i in locked:
         if i in x:
             prob += x[i] == 1

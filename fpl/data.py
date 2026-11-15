@@ -16,6 +16,39 @@ _session.headers["User-Agent"] = "Mozilla/5.0 (fpl-recommender personal use)"
 
 MIN = 60
 HOUR = 3600
+FETCH_DEADLINE = 60  # seconds a single download may take in total, however slowly the server trickles data
+HOST_COOLDOWN = 10 * MIN  # after a site fails every retry, skip it (use cached copies) for this long
+
+_host_down_until = {}
+
+
+class HostDown(Exception):
+    pass
+
+
+def _host(url):
+    return url.split("/")[2]
+
+
+def _unreachable(e):
+    return isinstance(e, (requests.ConnectionError, requests.Timeout, TimeoutError, HostDown))
+
+
+def _fetch(url, timeout=25, headers=None, deadline=FETCH_DEADLINE):
+    """GET with a hard wall-clock limit. requests' `timeout` only bounds each pause between bytes,
+    so a server that keeps sending a byte now and then could otherwise hold a worker forever."""
+    if time.time() < _host_down_until.get(_host(url), 0):
+        raise HostDown(f"{_host(url)} unreachable recently; using cached data")
+    start = time.monotonic()
+    with _session.get(url, timeout=(10, timeout), headers=headers, stream=True) as r:
+        r.raise_for_status()
+        chunks = []
+        for chunk in r.iter_content(64 * 1024):
+            chunks.append(chunk)
+            if time.monotonic() - start > deadline:
+                raise TimeoutError(f"download took over {deadline}s: {url}")
+        r._content = b"".join(chunks)
+        return r
 
 
 def _get(url, key, ttl, headers=None):
@@ -26,8 +59,7 @@ def _get(url, key, ttl, headers=None):
     last_err = None
     for attempt in range(3):
         try:
-            r = _session.get(url, timeout=25, headers=headers)
-            r.raise_for_status()
+            r = _fetch(url, timeout=25, headers=headers)
             data = r.json()
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8") as f:
@@ -35,7 +67,14 @@ def _get(url, key, ttl, headers=None):
             return data
         except Exception as e:  # network hiccup / rate limit: back off, then fall back to stale cache
             last_err = e
+            if isinstance(e, HostDown):
+                break
             time.sleep(1.5 * (attempt + 1))
+    else:
+        if _unreachable(last_err):  # every retry failed to reach the site: stop trying it for a while
+            _host_down_until[_host(url)] = time.time() + HOST_COOLDOWN
+            print(f"[fetch] {_host(url)} unreachable ({type(last_err).__name__}); skipping it for "
+                  f"{HOST_COOLDOWN // MIN} min", flush=True)
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             return json.load(f)
@@ -49,8 +88,7 @@ def _get_text(url, key, ttl):
         with open(path, encoding="utf-8") as f:
             return f.read()
     try:
-        r = _session.get(url, timeout=40)
-        r.raise_for_status()
+        r = _fetch(url, timeout=40)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(r.text)

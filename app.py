@@ -12,7 +12,7 @@ from datetime import timedelta
 
 from flask import Flask, g, jsonify, redirect, request, send_from_directory, session
 
-from fpl import auth, chips, data, elite, live, managers, model, news, rivals, team, tracker
+from fpl import auth, chips, data, elite, history, live, managers, model, news, predict, proven, recap, rivals, similar, team, tracker
 from fpl import optimizer as optimiser
 from ucl import account as ucl_account
 from ucl import data as ucl_data
@@ -36,27 +36,58 @@ app.config.update(
 )
 
 _cache = {}
-_lock = threading.Lock()
+_key_locks = {}
+_key_locks_guard = threading.Lock()
 MAX_MODELS = 3  # projection models kept in memory (each ~100-150 MB); oldest dropped first
 
 
-def get_model(horizon, decay):
-    key = (horizon, decay)
-    with _lock:
-        hit = _cache.get(key)
-        if hit and time.time() - hit[0] < 30 * 60:
+def _key_lock(key):
+    with _key_locks_guard:
+        return _key_locks.setdefault(key, threading.Lock())
+
+
+def _cached(key, ttl, fn):
+    """Memoise fn() under `key` for `ttl` seconds.
+
+    Each key has its own lock, so one slow build (e.g. a data source hanging) never blocks other pages.
+    While a stale value exists and someone else is already rebuilding it, the stale value is served
+    instead of queueing behind the rebuild.
+    """
+    hit = _cache.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    lk = _key_lock(key)
+    if hit:
+        if not lk.acquire(blocking=False):
             return hit[1]
+    else:
+        lk.acquire()
+    try:
+        hit = _cache.get(key)  # another thread may have finished the build while we waited
+        if hit and time.time() - hit[0] < ttl:
+            return hit[1]
+        value = fn()
+        _cache[key] = (time.time(), value)
+        return value
+    finally:
+        lk.release()
+
+
+def get_model(horizon, decay):
+    def build():
         m = model.build(horizon, decay)
-        _cache[key] = (time.time(), m)
         try:  # save this gameweek's projections before the deadline, for the Track record tab
             if m["gws"] and m.get("next_deadline"):
                 tracker.snapshot_model("fpl", m["gws"][0], m["next_deadline"], m["players"])
         except Exception as e:
             print("[track] snapshot failed:", e, flush=True)
-        models = sorted((k for k in _cache if isinstance(k, tuple)), key=lambda k: _cache[k][0])
-        for old in models[:-MAX_MODELS]:
-            _cache.pop(old, None)
         return m
+
+    m = _cached((horizon, decay), 30 * 60, build)
+    models = sorted((k for k in list(_cache) if isinstance(k, tuple)), key=lambda k: _cache[k][0])
+    for old in models[:-MAX_MODELS]:
+        _cache.pop(old, None)
+    return m
 
 
 # ------------------------------------------------------------------ sign-in
@@ -214,8 +245,11 @@ def my_team(entry_id):
     hit = float(request.args.get("hit", 4))
     try:
         res = team.analyse(entry_id, m, int(ft) if ft not in (None, "") else None, hit,
-                           locked=ids("lock"), banned=ids("ban"), opt_players=_diff_players("fpl", m))
+                           locked=ids("lock"), banned=ids("ban"), opt_players=_diff_players("fpl", m),
+                           max_k=request.args.get("maxk", type=int))
         res["diff_mode"] = request.args.get("diff") == "1"
+        res["follow_mode"] = request.args.get("follow") == "1" and not res["diff_mode"]
+        res["follow_pending"] = getattr(g, "follow_pending", False)
         res["top_eo"] = getattr(g, "top_eo", None)
     except Exception as e:
         return jsonify({"error": f"Could not load team {entry_id}: {e}"}), 400
@@ -224,11 +258,55 @@ def my_team(entry_id):
 
 
 DIFF_WEIGHT = 0.5  # how hard differential mode leans away from top-1k picks
+FOLLOW_OWN = 0.15     # follow-the-proven: up to +15% for a player every proven manager owns
+FOLLOW_MOVE = 0.5     # ... and +/- for net buying/selling (a player 10% of them just bought gets +5%)
+_proven_building = threading.Event()
+
+
+def _proven():
+    """Proven managers (top 10k now + a repeat record), rebuilt every 3h in the background; None until the first build."""
+    hit = _cache.get("proven")
+    if hit and time.time() - hit[0] < 3 * 3600:
+        return hit[1]
+    if not _proven_building.is_set():
+        _proven_building.set()
+
+        def run():
+            try:
+                _cache["proven"] = (time.time(), proven.build(data.bootstrap()))
+            except Exception as e:
+                print("[proven] build failed:", e, flush=True)
+            finally:
+                _proven_building.clear()
+        threading.Thread(target=run, daemon=True).start()
+    return hit[1] if hit else None
+
+
+@app.get("/api/proven")
+def proven_view():
+    p = _proven()
+    if p is None:
+        return jsonify({"ready": False, "message": "Screening the top 10k for proven managers (about 2 minutes the first time)…"})
+    return jsonify({"ready": True, **p})
 
 
 def _diff_players(comp, m):
     """Differential mode: value each player by the ground they'd gain on the top 1k, i.e. projected points
-    discounted by how many top managers already have them (captaincy counts double in effective ownership)."""
+    discounted by how many top managers already have them (captaincy counts double in effective ownership).
+    Follow-the-proven mode (FPL): the opposite nudge, towards what proven managers own and are buying."""
+    if comp == "fpl" and request.args.get("follow") == "1" and request.args.get("diff") != "1":
+        P = _proven()
+        S = (P or {}).get("summary")
+        if not S:
+            g.follow_pending = True
+            return None
+        own, tin, tout = S["own_map"], S["in_map"], S["out_map"]
+        get = lambda mp, i: float(mp.get(i, mp.get(str(i), 0)))
+        out = []
+        for p in m["players"]:
+            f = 1 + FOLLOW_OWN * get(own, p["id"]) / 100 + FOLLOW_MOVE * (get(tin, p["id"]) - get(tout, p["id"])) / 100
+            out.append({**p, "xp": [round(x * f, 3) for x in p["xp"]]})
+        return out
     if request.args.get("diff") != "1":
         return None
     try:
@@ -285,40 +363,116 @@ def insights():
                     "load_priors": m["sources"].get("load_priors"), "gws": m["gws"]})
 
 
+# ------------------------------------------------------------------ GW recap, similar players, Ask XPERT
+def _league_id():
+    cfg = _config()
+    lid = request.args.get("league", type=int) or (int(cfg["leagueId"]) if str(cfg.get("leagueId", "")).isdigit() else None)
+    return lid
+
+
+@app.get("/api/recap")
+def recap_view():
+    lid = _league_id()
+    if not lid:
+        return jsonify({"error": "Load a mini-league first (Mini-League tab)."}), 400
+    entry = request.args.get("entry", type=int) or (int(_config()["teamId"]) if str(_config().get("teamId", "")).isdigit() else None)
+    gw = request.args.get("gw", type=int)
+    try:
+        r = _cached(f"recap_{lid}_{entry}_{gw}_{current_user()}", 120, lambda: recap.build(lid, entry, gw, current_user()))
+    except Exception as e:
+        return jsonify({"error": f"Could not build the recap: {e}"}), 400
+    return jsonify(r), (400 if r.get("error") else 200)
+
+
+def _similar_index(m):
+    return _cached(f"similar_{id(m)}", 30 * 60, lambda: similar.build(m["players"]))
+
+
+@app.get("/api/similar")
+def similar_view():
+    m = get_model(*params())
+    pid = request.args.get("id", type=int)
+    r = similar.similar(m, _similar_index(m), pid, request.args.get("scope", "same") == "same",
+                        request.args.get("max_price", type=float), n=15)
+    return jsonify(r), (400 if r.get("error") else 200)
+
+
+def _predictions():
+    return _cached("predictions", 10 * 60, lambda: predict.build(get_model(6, 0.9)))
+
+
+@app.get("/api/predictions")
+def predictions_view():
+    try:
+        return jsonify({**_predictions(), "record": predict.record()})
+    except Exception as e:
+        return jsonify({"error": f"Predictions failed: {e}"}), 400
+
+
+@app.post("/api/chat")
+def chat_view():
+    from fpl import chat
+    email = current_user()
+    body = request.get_json(force=True) or {}
+    cfg = _config()
+    team_id = int(cfg["teamId"]) if str(cfg.get("teamId", "")).isdigit() else None
+    lid = int(cfg["leagueId"]) if str(cfg.get("leagueId", "")).isdigit() else None
+    model_ = lambda: get_model(6, 0.9)
+
+    def my_team():
+        if not team_id:
+            return None
+        return _cached(f"chat_team_{team_id}", 15 * 60,
+                       lambda: team.analyse(team_id, model_(), None, 4, max_k=3))
+
+    ctx = {
+        "model": model_, "team": my_team,
+        "similar": lambda pid, same, mx: similar.similar(model_(), _similar_index(model_()), pid, same, mx),
+        "recap": lambda gw: recap.build(lid, team_id, gw, email) if lid else None,
+        "chips": lambda: _chip_plan(team_id) if team_id else None,
+        "player_history": lambda pid: history.player_history(pid),
+        "leaders": lambda season, pos, sort, limit, mx: history.season_leaders(season, model_()["season"], pos, sort, limit, mx),
+        "my_history": lambda: history.my_history(team_id) if team_id else None,
+        "archive_player": lambda season, text: history.archive_player(season, text, model_()["season"]),
+        "predictions": _predictions, "prediction_record": predict.record,
+    }
+    question = next((m.get("content") for m in reversed(body.get("messages") or []) if m.get("role") == "user"), "") or ""
+    try:
+        quick = chat.quick_answer(str(question), ctx)
+    except Exception as e:
+        print("[chat] quick answer failed:", repr(e), flush=True)
+        quick = None
+    if quick:
+        return jsonify({"answer": quick})
+    return jsonify({"answer": "I can't answer that one yet. " + chat.HELP})
+
+
 @app.get("/api/managers")
 def manager_profiles():
-    with _lock:
-        hit = _cache.get("managers")
-        if not hit or time.time() - hit[0] > 6 * 3600:
-            hit = (time.time(), managers.build(data.bootstrap()))
-            _cache["managers"] = hit
-    return jsonify(hit[1])
+    return jsonify(_cached("managers", 6 * 3600, lambda: managers.build(data.bootstrap())))
 
 
-@app.get("/api/chips/<int:entry_id>")
-def chip_plan(entry_id):
-    try:
+def _chip_plan(entry_id, ft=None, lid=None):
+    """The Chips tab's plan, cached for 30 minutes so the assistant can reuse it."""
+    def build():
         boot = data.bootstrap()
         nxt = next((e["id"] for e in boot["events"] if e["is_next"]), 38)
         window_end = min([c["stop_event"] for c in boot["chips"] if c["start_event"] <= nxt <= c["stop_event"]] or [nxt])
         horizon = max(1, min(window_end - nxt + 1 + chips.WC_SPAN - 1, 16, 39 - nxt))
         m = get_model(horizon, 1.0)
-        ft = request.args.get("ft")
-        t = team.analyse(entry_id, m, int(ft) if ft not in (None, "") else None, 4, with_scenarios=False)
-        lid = request.args.get("league", type=int)
+        t = team.analyse(entry_id, m, ft, 4, with_scenarios=False)
         lg = rivals.analyse(lid, entry_id, m) if lid else None
-        return jsonify(chips.plan(m, t, lg))
+        return chips.plan(m, t, lg)
+    return _cached(f"chips_{entry_id}_{ft}_{lid}", 30 * 60, build)
+
+
+@app.get("/api/chips/<int:entry_id>")
+def chip_plan(entry_id):
+    try:
+        ft = request.args.get("ft")
+        return jsonify(_chip_plan(entry_id, int(ft) if ft not in (None, "") else None, request.args.get("league", type=int)))
     except Exception as e:
         return jsonify({"error": f"Chip planner failed: {e}"}), 400
-
-
-def _cached(key, ttl, fn):
-    with _lock:
-        hit = _cache.get(key)
-        if not hit or time.time() - hit[0] > ttl:
-            hit = (time.time(), fn())
-            _cache[key] = hit
-    return hit[1]
 
 
 def _config():
@@ -388,19 +542,16 @@ def best_xi():
 
 # ------------------------------------------------------------------ UCL Fantasy
 def get_ucl_model(horizon=6, decay=0.9):
-    key = ("ucl", horizon, decay)
-    with _lock:
-        hit = _cache.get(key)
-        if hit and time.time() - hit[0] < 30 * 60:
-            return hit[1]
+    def build():
         m = ucl_model.build(horizon, decay)
-        _cache[key] = (time.time(), m)
         try:
             if m["gws"] and m.get("next_deadline"):
                 tracker.snapshot_model("ucl", m["gws"][0], m["next_deadline"], m["players"])
         except Exception as e:
             print("[track] ucl snapshot failed:", e, flush=True)
         return m
+
+    return _cached(("ucl", horizon, decay), 30 * 60, build)
 
 
 def _ucl_params():
@@ -463,7 +614,7 @@ def ucl_team():
     if request.args.get("ft") not in (None, ""):
         cfg = {**cfg, "ft": int(request.args["ft"])}
     res = ucl_team_mod.analyse(m, cfg, float(request.args.get("hit", 4)), locked=ids("lock"), banned=ids("ban"),
-                               opt_players=_diff_players("ucl", m))
+                               opt_players=_diff_players("ucl", m), max_k=request.args.get("maxk", type=int))
     res["diff_mode"] = request.args.get("diff") == "1"
     res["top_eo"] = getattr(g, "top_eo", None)
     if lg and not lg.get("error"):
@@ -644,6 +795,11 @@ def track_job():
                     print(f"[track] evaluated FPL GW{ev['id']}", flush=True)
             if "ucl_track_job" in globals():
                 ucl_track_job()
+            _predictions()  # saves this round's match predictions before kickoff
+            _proven()       # keeps the proven-managers screen warm
+            for gw in predict.evaluate(data.fixtures()):
+                print(f"[track] scored match predictions GW{gw}", flush=True)
+                _cache.pop("predictions", None)  # recalibrate with the new results
         except Exception as e:
             print("[track] job error:", e, flush=True)
         try:  # F1: back-test finished races (feeds the live calibration); cached per round
@@ -658,27 +814,23 @@ def track_job():
 
 
 # ------------------------------------------------------------------ F1 Fantasy
-_f1_lock = threading.Lock()
-
-
 def get_f1_model():
-    with _f1_lock:
-        hit = _cache.get("f1_model")
-        if hit and time.time() - hit[0] < 30 * 60:
-            return hit[1]
-        m = f1_model.build()
-        # nudge projections with what the back-test learned about systematic over/under-estimation
-        try:
-            cal = f1_track.live_calibration(m["last_round"])
-            for p in m["players"]:
-                p["xp"] = [f1_track.apply_calibration(x, p["kind"], cal) for x in p["xp"]]
-                for row in p["proj"]:
-                    row["xp"] = f1_track.apply_calibration(row["xp"], p["kind"], cal)
-            m["calibration"] = cal
-        except Exception as e:
-            print("[f1] calibration skipped:", e, flush=True)
-        _cache["f1_model"] = (time.time(), m)
-        return m
+    return _cached("f1_model", 30 * 60, _build_f1_model)
+
+
+def _build_f1_model():
+    m = f1_model.build()
+    # nudge projections with what the back-test learned about systematic over/under-estimation
+    try:
+        cal = f1_track.live_calibration(m["last_round"])
+        for p in m["players"]:
+            p["xp"] = [f1_track.apply_calibration(x, p["kind"], cal) for x in p["xp"]]
+            for row in p["proj"]:
+                row["xp"] = f1_track.apply_calibration(row["xp"], p["kind"], cal)
+        m["calibration"] = cal
+    except Exception as e:
+        print("[f1] calibration skipped:", e, flush=True)
+    return m
 
 
 def _public(m):
@@ -788,9 +940,277 @@ def refresh():
     return jsonify({"ok": True})
 
 
+# ------------------------------------------------------------------ Cricket
+def _cricket():
+    from cricket import live as c_live, model as c_model, predict as c_predict, tournament as c_tour, db as c_db
+    return c_live, c_model, c_predict, c_tour, c_db
+
+
+@app.get("/api/cricket/matches")
+def cricket_matches():
+    c_live, c_model, c_predict, c_tour, c_db = _cricket()
+    try:
+        ms = c_live.panel()
+    except Exception as e:
+        return jsonify({"error": f"Live scores unavailable: {e}"}), 503
+    c = c_db.conn()
+    for m in ms:
+        row = c.execute("SELECT state, prediction, ts FROM live WHERE event_id=? ORDER BY ts DESC LIMIT 1", (m["event_id"],)).fetchone()
+        m["prediction"] = json.loads(row["prediction"]) if row else None
+        m["predicted_at"] = row["ts"] if row else None
+        pre = c.execute("SELECT prediction FROM live WHERE event_id=? AND state='pre' ORDER BY ts DESC LIMIT 1", (m["event_id"],)).fetchone()
+        m["pre_match"] = json.loads(pre["prediction"]) if pre else None
+    order = {"in": 0, "pre": 1, "post": 2}
+    ms.sort(key=lambda m: (order.get(m["state"], 3), m["date"] or ""))
+    return jsonify({"matches": ms, "status": c_live.status()})
+
+
+@app.get("/api/cricket/match/<league_id>/<event_id>")
+def cricket_match(league_id, event_id):
+    c_live, c_model, c_predict, c_tour, c_db = _cricket()
+    try:
+        p = c_live.parse(c_live.summary(league_id, event_id, ttl=30))
+    except Exception as e:
+        return jsonify({"error": f"Couldn't load the match: {e}"}), 503
+    if not p:
+        return jsonify({"error": "This match isn't in a format XPERT models."}), 400
+    c = c_db.conn()
+    rows = c.execute("SELECT ts, state, innings, overs, runs, wickets, target, prediction FROM live WHERE event_id=? ORDER BY ts",
+                     (event_id,)).fetchall()
+    hist, pre = [], None
+    for r in rows:
+        pr = json.loads(r["prediction"] or "{}")
+        if r["state"] == "pre":
+            pre = pr
+        else:
+            hist.append({"ts": r["ts"], "innings": r["innings"], "overs": r["overs"], "runs": r["runs"], "wickets": r["wickets"],
+                         "team1_win": pr.get("team1_win"), "draw": pr.get("draw"), "projected": pr.get("projected")})
+    now = None
+    if p["state"] and p["status_state"] == "in":
+        now = c_predict.in_play(p["state"])
+    elif p["status_state"] == "pre":
+        t = [x["key"] for x in p["card"]["teams"]]
+        if len(t) == 2:
+            now = {"pre_match": c_predict.pre_match(t[0], t[1], p["fmt"], xi=(p["state"] or {}).get("xi") if p["state"] else None,
+                                                      venue=p.get("venue")),
+                   "team1": t[0], "team2": t[1]}
+    return jsonify({"card": p["card"], "fmt": p["fmt"], "team1": p["team1"], "team2": p["team2"], "winner": p["winner"],
+                    "league_logo": None,
+                    "state": {k: v for k, v in (p["state"] or {}).items() if k != "xi"}, "now": now,
+                    "history": hist, "pre_match": pre})
+
+
+@app.get("/api/cricket/tournaments")
+def cricket_tournaments():
+    c_live, c_model, c_predict, c_tour, c_db = _cricket()
+    try:
+        return jsonify({"competitions": c_tour.ongoing()})
+    except Exception as e:
+        return jsonify({"error": f"Tournament predictions failed: {e}"}), 503
+
+
+@app.get("/api/cricket/record")
+def cricket_record():
+    c_live, c_model, c_predict, c_tour, c_db = _cricket()
+    c = c_db.conn()
+    full = ("Afghanistan", "Australia", "Bangladesh", "England", "India", "Ireland", "New Zealand", "Pakistan",
+            "South Africa", "Sri Lanka", "West Indies", "Zimbabwe")
+    q = ",".join("?" * len(full))
+    league_teams = [r[0] for r in c.execute("SELECT DISTINCT team1 FROM matches WHERE team_type='club' AND start_date >= date('now', '-2 years')")]
+    lq = ",".join("?" * len(league_teams)) or "''"
+    teams = {}
+    for fmt, label in (("Test", "Test"), ("ODI", "ODI"), ("T20", "T20I")):
+        teams[label] = [dict(r) for r in c.execute(
+            f"SELECT team, rating, matches FROM ratings WHERE fmt=? AND team IN ({q}) ORDER BY rating DESC", (fmt, *full))]
+    teams["T20 leagues"] = [dict(r) for r in c.execute(
+        f"SELECT team, rating, matches FROM ratings WHERE fmt='T20' AND team IN ({lq}) ORDER BY rating DESC LIMIT 15", league_teams)]
+    scope = list(full) + league_teams
+    sq = ",".join("?" * len(scope))
+    players = {}
+    for fmt in ("Test", "ODI", "T20"):
+        players[fmt] = {
+            "bat": [dict(r) for r in c.execute(f"SELECT name, team, bat, bat_balls, last_date FROM player_ratings WHERE fmt=? AND team IN ({sq}) "
+                                               "AND bat_balls >= 150 AND last_date >= date('now', '-1 year') ORDER BY bat DESC LIMIT 10", (fmt, *scope))],
+            "bowl": [dict(r) for r in c.execute(f"SELECT name, team, bowl, bowl_balls, last_date FROM player_ratings WHERE fmt=? AND team IN ({sq}) "
+                                                "AND bowl_balls >= 150 AND last_date >= date('now', '-1 year') ORDER BY bowl DESC LIMIT 10", (fmt, *scope))]}
+    from cricket import logos as c_logos
+    names = {t["team"] for rows in teams.values() for t in rows} | {p["team"] for f in players.values() for k in f.values() for p in k if p.get("team")}
+    return jsonify({"live": c_live.record(), "backtest": c_db.get_meta("model_metrics"), "status": c_live.status(),
+                    "teams": teams, "players": players, "logos": c_logos.table(names)})
+
+
+@app.get("/api/cricket/teams")
+def cricket_teams():
+    c_live, c_model, c_predict, c_tour, c_db = _cricket()
+    fmt = request.args.get("fmt", "T20")
+    rows = c_db.conn().execute("SELECT team FROM ratings WHERE fmt=? AND matches >= 5 ORDER BY team", (fmt,)).fetchall()
+    venues = c_db.conn().execute("SELECT venue FROM matches WHERE fmt=? AND venue IS NOT NULL GROUP BY venue HAVING count(*) >= 3 "
+                                 "ORDER BY count(*) DESC LIMIT 400", (fmt,)).fetchall()
+    return jsonify({"teams": [r[0] for r in rows], "venues": sorted(r[0] for r in venues)})
+
+
+@app.post("/api/cricket/whatif")
+def cricket_whatif():
+    c_live, c_model, c_predict, c_tour, c_db = _cricket()
+    b = request.get_json(force=True) or {}
+    fmt = b.get("fmt", "T20")
+    bat, bowl = b.get("batting"), b.get("bowling")
+    if not bat or not bowl or bat == bowl:
+        return jsonify({"error": "Pick two different teams."}), 400
+    try:
+        overs = float(b.get("overs") or 0)
+        balls = int(overs) * 6 + int(round((overs - int(overs)) * 10))
+        inn = int(b.get("innings") or 1)
+        club = fmt == "T20" and c_db.conn().execute("SELECT 1 FROM matches WHERE team_type='club' AND (team1=? OR team2=?) LIMIT 1",
+                                                      (bat, bat)).fetchone() is not None
+        if balls == 0 and inn == 1 and not b.get("runs"):
+            return jsonify({"pre_match": c_predict.pre_match(bat, bowl, fmt, venue=b.get("venue")), "team1": bat, "team2": bowl})
+        s = {"fmt": fmt, "gender": "male", "club": club, "team1": bat if inn in (1, 3) else bowl,
+             "team2": bowl if inn in (1, 3) else bat, "batting": bat, "bowling": bowl, "venue": b.get("venue"),
+             "innings": inn, "runs": int(b.get("runs") or 0), "wickets": int(b.get("wickets") or 0), "balls": balls}
+        if fmt != "Test" and inn == 2:
+            s["target"] = int(b.get("target") or 0) or None
+        if fmt == "Test":
+            s["lead"] = int(b.get("lead") or 0)
+            s["match_balls"] = int(float(b.get("match_overs") or overs) * 6)
+        return jsonify({"in_play": c_predict.in_play(s)})
+    except (TypeError, ValueError) as e:
+        return jsonify({"error": f"Check the numbers: {e}"}), 400
+
+
+# ------------------------------------------------------------------ International football
+_intl = {"building": threading.Event(), "error": None}
+
+
+def _intl_engine(wait=False):
+    """The international model (results + squad value + player form). Built in the background; None until ready."""
+    from intl import engine
+    hit = engine._cache.get("engine")
+    if hit and time.time() - hit[0] < 6 * 3600:
+        return hit[1]
+    if not _intl["building"].is_set():
+        _intl["building"].set()
+
+        def run():
+            try:
+                engine.build(force=bool(hit))
+                engine._cache.pop("comps", None)
+                _intl["error"] = None
+            except Exception as e:
+                _intl["error"] = str(e)
+                print("[intl] build failed:", e, flush=True)
+            finally:
+                _intl["building"].clear()
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        if wait:
+            t.join()
+            return (engine._cache.get("engine") or (0, None))[1]
+    return hit[1] if hit else None
+
+
+def _intl_wait():
+    return jsonify({"ready": False, "message": "Building the international model (results since 2018, every squad and "
+                                                "player's recent form) - a few minutes the first time.", "error": _intl["error"]})
+
+
+@app.get("/api/intl/overview")
+def intl_overview():
+    from intl import engine
+    E = _intl_engine()
+    if E is None:
+        return _intl_wait()
+    try:
+        return jsonify({"ready": True, "competitions": engine.competitions(E), "built": E["built"],
+                        "params": E["params"], "data_to": str(E["results"].date.max().date())})
+    except Exception as e:
+        return jsonify({"error": f"Simulation failed: {e}"}), 500
+
+
+@app.get("/api/intl/rankings")
+def intl_rankings():
+    from intl import engine
+    E = _intl_engine()
+    if E is None:
+        return _intl_wait()
+    return jsonify({"ready": True, "rankings": engine.rankings(E), "params": E["params"]})
+
+
+@app.get("/api/intl/teams")
+def intl_teams():
+    E = _intl_engine()
+    if E is None:
+        return _intl_wait()
+    R = E["R"]
+    teams = sorted(t for t in R["teams"] if R["n_eff"][R["idx"][t]] >= 4)
+    return jsonify({"ready": True, "teams": teams})
+
+
+@app.get("/api/intl/predict")
+def intl_predict():
+    from intl import engine, data as idata
+    E = _intl_engine()
+    if E is None:
+        return _intl_wait()
+    home, away = idata.canon(request.args.get("home", "")), idata.canon(request.args.get("away", ""))
+    if not home or not away or home == away:
+        return jsonify({"error": "Pick two different nations."}), 400
+    neutral = request.args.get("neutral", "1") == "1"
+    venue = idata.canon(request.args.get("venue", "")) or None
+    p = engine.predict(E, home, away, neutral, venue if neutral else None)
+    from intl import geo as igeo
+    side = lambda t: {**engine.strength(E, t), "flag": igeo.flag(t, 80), "in_form": [{k: x[k] for k in ("name", "club", "rating", "matches", "goals", "assists", "position", "last5")}
+                                                           for x in (E["feats"].get(t, {}).get("players") or [])[:8]],
+                      "squad_value": E["feats"].get(t, {}).get("total_value"),
+                      "form": E["feats"].get(t, {}).get("form")}
+    res = E["results"]
+    h2h = res[((res.home_team == home) & (res.away_team == away)) | ((res.home_team == away) & (res.away_team == home))].tail(8)
+    return jsonify({"ready": True, "prediction": p, "home": side(home), "away": side(away),
+                    "h2h": [{"date": str(r.date.date()), "home": r.home_team, "away": r.away_team, "score": f"{r.home_score}-{r.away_score}",
+                             "tournament": r.tournament} for r in h2h.itertuples()][::-1]})
+
+
+@app.get("/api/intl/history")
+def intl_history():
+    from intl import history
+    try:
+        return jsonify(history.run())
+    except Exception as e:
+        return jsonify({"error": f"Replays failed: {e}"}), 500
+
+
+@app.get("/api/intl/record")
+def intl_record():
+    from intl import engine
+    E = _intl_engine()
+    return jsonify({"ready": E is not None, "backtest": engine._load_backtest(), "live": engine.record(),
+                    "params": E["params"] if E else None})
+
+
 if __name__ == "__main__":
     from waitress import serve
     threading.Thread(target=track_job, daemon=True).start()
+    def intl_job():
+        """Keep the international model and tournament odds fresh (and predictions saved before kickoff)."""
+        from intl import engine
+        time.sleep(90)
+        while True:
+            try:
+                E = _intl_engine(wait=True)
+                if E:
+                    engine.competitions(E)
+                from intl import history as ihist
+                ihist.run()   # past-tournament replays (recomputed weekly)
+            except Exception as e:
+                print("[intl] refresh failed:", e, flush=True)
+            time.sleep(6 * 3600)
+    threading.Thread(target=intl_job, daemon=True).start()
+    if os.environ.get("CRICKET", "1") == "1":
+        try:
+            from cricket import live as _c_live
+            _c_live.start()   # polls live matches every minute; refreshes history + retrains weekly
+        except Exception as e:
+            print("[cricket] worker failed to start:", e, flush=True)
 
     def warm_job():
         """Rebuild the projections every 2 hours so pages open instantly (and the server never sits idle)."""

@@ -35,6 +35,17 @@
             <rect x="6" y="12" width="3" height="3"/><rect x="12" y="12" width="3" height="3"/><rect x="9" y="15" width="3" height="3"/><rect x="15" y="15" width="3" height="3"/></g>
             <path d="M4 19.5h16" stroke="#e10600" stroke-width="2"/></svg>
           <span>F1</span></button>
+        <button type="button" data-comp="cricket" title="Cricket · live predictions">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#0a1a4a"/>
+            <circle cx="12" cy="12" r="6" fill="#ff8a00"/><path d="M7.6 8.6c2.4 1.9 2.4 4.9 0 6.8M16.4 8.6c-2.4 1.9-2.4 4.9 0 6.8" fill="none" stroke="#fff" stroke-width="1.2" stroke-dasharray="1.2 1.2"/></svg>
+          <span>Cricket</span></button>
+        <button type="button" data-comp="intl" title="International football · tournaments &amp; national teams">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#06392b"/>
+            <path d="M8 5h8v2.2c0 2.6-1.5 4.6-4 5.2-2.5-.6-4-2.6-4-5.2z" fill="#e8b422"/>
+            <path d="M8 6.2H5.8c0 2 1 3.2 2.6 3.5M16 6.2h2.2c0 2-1 3.2-2.6 3.5" fill="none" stroke="#e8b422" stroke-width="1.1"/>
+            <rect x="11.1" y="12.2" width="1.8" height="3.2" fill="#e8b422"/><rect x="8.6" y="15.4" width="6.8" height="2.4" rx=".6" fill="#e8b422"/>
+            <circle cx="12" cy="8.2" r="1.4" fill="#06392b"/></svg>
+          <span>Intl</span></button>
       </div>
     </div>
     <form id="controls" class="controls not-f1">
@@ -84,6 +95,21 @@
     <button type="button" id="f1Go" class="btn btn-primary">Analyse</button>
     <button type="button" id="f1Refresh" class="btn btn-ghost" title="Re-download prices, results and the calendar">Refresh data</button>
   </form>
+  <nav class="tabs wrap only-intl" id="inTabs">
+    <button data-intab="tournaments" class="active">Tournaments</button>
+    <button data-intab="groups">Groups &amp; qualifiers</button>
+    <button data-intab="predict">Match predictor</button>
+    <button data-intab="rankings">Power rankings</button>
+    <button data-intab="history">Past tournaments</button>
+    <button data-intab="record">Track record</button>
+  </nav>
+  <nav class="tabs wrap only-cricket" id="ckTabs">
+    <button data-cktab="live" class="active">Live &amp; upcoming</button>
+    <button data-cktab="match">Match centre</button>
+    <button data-cktab="tournaments">Tournaments &amp; series</button>
+    <button data-cktab="whatif">What-if</button>
+    <button data-cktab="record">Track record</button>
+  </nav>
   <nav class="tabs wrap only-f1" id="f1Tabs">
     <button data-f1tab="hub" class="active">Race hub</button>
     <button data-f1tab="team">My team</button>
@@ -128,10 +154,14 @@
 
   <section id="tab-transfers" class="tab" hidden>
     <div class="filters card"><label style="color:var(--ink);font-size:14px"><input type="checkbox" id="diffMode"> <b>Differential mode</b></label>
-      <span class="muted">Favour players the top 1k don't own, to climb ranks faster. Projections you see stay the same; only the recommendations change. Off = pure expected points.</span></div>
+      <label class="fpl-only" style="color:var(--ink);font-size:14px"><input type="checkbox" id="followMode"> <b>Follow the proven</b></label>
+      <span class="muted">Favour players the top 1k don't own, to climb ranks faster. Projections you see stay the same; only the recommendations change. Off = pure expected points.</span>
+      <label style="color:var(--ink);font-size:14px;margin-left:auto">Show plans up to
+        <select id="maxK"><option value="">auto</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select> transfers</label></div>
     <div id="advice" class="banner"></div>
     <div id="scenarios" class="scenarios"></div>
     <div id="drill" class="card" hidden></div>
+    <div id="provenTx" class="card" hidden></div>
     <div class="card">
       <div class="card-h"><h3>Recommended XI next gameweek</h3><span class="muted" id="xiNote"></span></div>
       <div id="xiPitch" class="pitch"></div>
@@ -143,6 +173,8 @@
   </section>
 
   <section id="tab-players" class="tab" hidden>
+    <div class="seg fpl-only" id="playersSeg"><button type="button" data-view="rank" class="on">Player rankings</button><button type="button" data-view="similar">Similar players</button></div>
+    <div id="playersRank">
     <div class="filters card">
       <input id="fSearch" placeholder="Search player">
       <select id="fPos"><option value="">All positions</option><option>GKP</option><option>DEF</option><option>MID</option><option>FWD</option></select>
@@ -157,6 +189,8 @@
       </select>
     </div>
     <div class="card"><div class="scroll"><table id="playersTable" class="tbl sortable"></table></div></div>
+    </div>
+    <div id="similarBody" hidden></div>
   </section>
 
   <section id="tab-chips" class="tab" hidden>
@@ -168,6 +202,12 @@
     </div>
     <div id="chipsBody" hidden>
       <div id="chipsBanner" class="banner"></div>
+      <div class="card" id="stratCard" hidden>
+        <div class="card-h"><h3>Best overall chip strategy</h3><span class="muted" id="stratNote"></span></div>
+        <div id="stratBody"></div>
+      </div>
+      <div class="card" id="provenChips" hidden></div>
+      <h3 style="margin:18px 0 8px">Each chip on its own (against today's squad)</h3>
       <div id="chipCards" class="scenarios"></div>
       <div class="card">
         <div class="card-h"><h3>Chip value by gameweek</h3><span class="muted" id="chipsNote"></span></div>
@@ -236,6 +276,8 @@
   </section>
 
   <section id="tab-fixtures" class="tab" hidden>
+    <div class="seg fpl-only" id="fixturesSeg"><button type="button" data-view="fdr" class="on">Fixture difficulty</button><button type="button" data-view="pred">Match predictions</button></div>
+    <div id="fixturesFdr">
     <div class="filters card">
       <select id="fxMode">
         <option value="att">Attack view (for attackers)</option>
@@ -257,6 +299,8 @@
         So a strong side can still face a "hard" fixture, and the same opponent can be green in one view and red in the other — e.g. a team that concedes plenty of chances but also creates a lot.</p>
     </div>
     <div class="card"><div class="scroll"><table id="fixturesTable" class="tbl ticker"></table></div></div>
+    </div>
+    <div id="predBody" hidden></div>
   </section>
 
   <section id="tab-league" class="tab" hidden>
@@ -266,6 +310,8 @@
       <button id="loadLeague" class="btn btn-primary">Load league</button>
     </div>
     <div id="leagueBody" hidden>
+      <div class="seg fpl-only" id="leagueSeg"><button type="button" data-view="outlook" class="on">This week</button><button type="button" data-view="recap">GW recap</button></div>
+      <div id="leagueOutlook">
       <div id="strategy" class="banner"></div>
       <div class="card">
         <div class="card-h"><h3 id="leagueName">Standings</h3><span class="muted">Projections assume each manager keeps their current XI &amp; captain</span></div>
@@ -282,6 +328,8 @@
         </div>
       </div>
       <div id="rivalDetail" class="card" hidden></div>
+      </div>
+      <div id="recapBody" hidden></div>
     </div>
   </section>
 </main>
@@ -299,6 +347,33 @@
   <section id="f1-track" class="f1tab" hidden></section>
 </main>
 
+<main class="wrap only-intl" id="inMain">
+  <div id="inStatus" class="status" hidden></div>
+  <section id="in-tournaments" class="intab"></section>
+  <section id="in-groups" class="intab" hidden></section>
+  <section id="in-predict" class="intab" hidden></section>
+  <section id="in-rankings" class="intab" hidden></section>
+  <section id="in-history" class="intab" hidden></section>
+  <section id="in-record" class="intab" hidden></section>
+</main>
+
+<footer class="wrap foot muted only-intl">
+  Results: martj42/international_results (every men's international since 1872). Fixtures &amp; groups: ESPN. Squads, market values &amp; player ratings: FotMob.<br>
+  Model: weighted Poisson regression (the SJC Consultancy approach) + squad value + player form, simulated 10,000 times. Estimates, not guarantees.
+</footer>
+<main class="wrap only-cricket" id="ckMain">
+  <div id="ckStatus" class="status" hidden></div>
+  <section id="ck-live" class="cktab"></section>
+  <section id="ck-match" class="cktab" hidden></section>
+  <section id="ck-tournaments" class="cktab" hidden></section>
+  <section id="ck-whatif" class="cktab" hidden></section>
+  <section id="ck-record" class="cktab" hidden></section>
+</main>
+
+<footer class="wrap foot muted only-cricket">
+  Live scores: ESPN (unofficial feed, polled every minute). History: Cricsheet ball-by-ball data for men's internationals and the main T20 leagues.<br>
+  Predictions are model estimates that update every over, not guarantees. For interest, not betting advice.
+</footer>
 <footer class="wrap foot muted not-f1">
   Data: official FPL API, Understat, FotMob (all competitions) &amp; ESPN (cup/European fixtures). <span id="sources"></span><br>
   Expected points are model estimates, not guarantees. ⚡ = fixture straight after a midweek/international game.
@@ -306,11 +381,19 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/insights.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" defer></script>
+<script src="/static/recap.js"></script>
+<script src="/static/similar.js"></script>
+<script src="/static/chat.js"></script>
+<script src="/static/predict.js"></script>
+<script src="/static/proven.js"></script>
 <script src="/static/managers.js"></script>
 <script src="/static/planner.js"></script>
 <script src="/static/extras.js"></script>
 <script src="/static/ucl.js"></script>
 <script src="/static/f1.js"></script>
+<script src="/static/cricket.js"></script>
+<script src="/static/intl.js"></script>
 <footer class="wrap foot muted only-f1">
   Data: official F1 Fantasy feeds (prices, points, calendar) &amp; Jolpica/Ergast (every race since 2014). Track maps: bacinger/f1-circuits. Flags: flagcdn.com.<br>
   Projections come from simulating each race weekend 4,000 times. They are estimates, not guarantees.

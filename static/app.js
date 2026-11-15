@@ -16,7 +16,7 @@ const state = {
 
 /* ---------------- per-account UI memory: last tab, filters and toggles follow the user across devices */
 const UI = { state: {}, timer: null };
-const PERSIST = ["fSearch", "fPos", "fTeam", "fPrice", "fMins", "fView", "fxMode", "iScope", "iPos", "iTeam",
+const PERSIST = ["maxK", "fSearch", "fPos", "fTeam", "fPrice", "fMins", "fView", "fxMode", "iScope", "iPos", "iTeam",
   "iPrice", "iMins", "mTeam", "mNew", "mMine", "prScope", "prPos"];
 function uiSave(key, val) {
   UI.state[key] = val;
@@ -40,7 +40,9 @@ $$(".tabs button[data-tab]").forEach(b => b.addEventListener("click", () => uiSa
 /* ---------------- competition switch (FPL / UCL): re-themes the whole interface and reloads its data */
 const COMP_TEXT = { fpl: { title: "XPERT · FPL", sub: "Premier League fantasy, by the numbers" },
                     ucl: { title: "XPERT · UCL", sub: "Champions League fantasy, by the numbers" },
-                    f1: { title: "XPERT · F1", sub: "Formula 1 fantasy, by the numbers" } };
+                    f1: { title: "XPERT · F1", sub: "Formula 1 fantasy, by the numbers" },
+                    cricket: { title: "XPERT · Cricket", sub: "Live cricket, predicted ball by ball" },
+                    intl: { title: "XPERT · Intl Football", sub: "National teams & tournaments, by the numbers" } };
 // Horizon and Free transfers are separate settings per game
 function compSettings(comp) {
   return UI.state["set:" + comp] || { horizon: "6", ft: "" };
@@ -62,6 +64,8 @@ function applyComp(comp) {
   $("#editSquad").hidden = comp !== "ucl";
   const eliteBtn = $('.tabs button[data-tab="elite"]');
   if (eliteBtn) eliteBtn.textContent = comp === "ucl" ? "Top 1k" : "Top 10k";
+  $$(".fpl-only").forEach(el => (el.hidden = comp !== "fpl"));
+  if (comp !== "fpl") { showSubView("players", "rank"); showSubView("league", "outlook"); showSubView("fixtures", "fdr"); }
   ["prices"].forEach(t => { const b = $(`.tabs button[data-tab="${t}"]`); if (b) b.hidden = comp === "ucl"; });
 }
 $$(".comp-switch button").forEach(b => b.addEventListener("click", () => {
@@ -77,10 +81,13 @@ $$(".comp-switch button").forEach(b => b.addEventListener("click", () => {
   if (typeof mgrData !== "undefined") mgrData = null;
   if (typeof PL !== "undefined") PL.loaded = false;
   if (typeof trackData !== "undefined") trackData = null;
+  if (typeof recapData !== "undefined") recapData = null;
   $("#teamBody").hidden = true; $("#teamEmpty").hidden = false;
   const active = $(".tabs button[data-tab].active");
   if (active?.hidden) $('.tabs button[data-tab="team"]').click();
   if (comp === "f1") { f1Load(); return; }
+  if (comp === "cricket") { ckLoad(); return; }
+  if (comp === "intl") { inLoad(); return; }
   run();
 }));
 
@@ -89,6 +96,7 @@ async function loadConfig() {
   const c = await fetch("/api/config").then(r => r.json()).catch(() => ({}));
   UI.state = c.ui || {};
   $("#diffMode").checked = !!UI.state.diffMode;
+  $("#followMode").checked = !!UI.state.followMode && !UI.state.diffMode;
   state.uclCfg = c.ucl || {};
   applyComp(UI.state.comp || "fpl");
   PERSIST.forEach(restoreValue);
@@ -142,6 +150,23 @@ async function api(path) {
   return j;
 }
 const q = () => `horizon=${$("#horizon").value}`;
+
+/* ---------------- sub-views: Players (rankings | similar), Mini-League (this week | GW recap) */
+const SUBVIEWS = { players: { rank: "#playersRank", similar: "#similarBody" }, league: { outlook: "#leagueOutlook", recap: "#recapBody" },
+  fixtures: { fdr: "#fixturesFdr", pred: "#predBody" } };
+function showSubView(group, view) {
+  const map = SUBVIEWS[group];
+  Object.entries(map).forEach(([v, sel]) => { const el = $(sel); if (el) el.hidden = v !== view; });
+  $$(`#${group}Seg button`).forEach(b => b.classList.toggle("on", b.dataset.view === view));
+  if (group === "players" && view === "similar" && typeof openSimilar === "function") openSimilar();
+  if (group === "league" && view === "recap" && typeof loadRecap === "function" && !recapData) loadRecap();
+  if (group === "fixtures" && view === "pred" && typeof loadPredictions === "function" && !predData) loadPredictions();
+}
+["players", "league", "fixtures"].forEach(group => $(`#${group}Seg`)?.addEventListener("click", e => {
+  const b = e.target.closest("button[data-view]"); if (!b) return;
+  showSubView(group, b.dataset.view);
+  uiSave("view:" + group, b.dataset.view);
+}));
 
 /* ---------------- tabs */
 $$(".tabs button[data-tab]").forEach(b => b.addEventListener("click", () => {
@@ -299,7 +324,7 @@ async function loadTeam() {
   const id = $("#teamId").value.trim();
   if (state.comp !== "ucl" && !id) return;
   const ft = $("#ftOverride").value;
-  const extra = `&lock=${[...state.locks].join(",")}&ban=${[...state.bans].join(",")}${ft !== "" ? "&ft=" + ft : ""}${$("#diffMode")?.checked ? "&diff=1" : ""}`;
+  const extra = `&lock=${[...state.locks].join(",")}&ban=${[...state.bans].join(",")}${ft !== "" ? "&ft=" + ft : ""}${$("#diffMode")?.checked ? "&diff=1" : ""}${$("#followMode")?.checked && state.comp === "fpl" ? "&follow=1" : ""}${$("#maxK")?.value ? "&maxk=" + $("#maxK").value : ""}`;
   const res = await api(`/api/team/${id}?${q()}${extra}`);
   if (res.needs_squad) {  // UCL: no squad saved yet -> squad builder
     state.team = null;
@@ -449,9 +474,11 @@ document.addEventListener("click", e => {
 function renderTransfers() {
   const t = state.team; if (!t) return;
   const best = t.best;
-  $("#advice").innerHTML = `<b>Recommendation:</b> ${esc(t.advice)} <span class="muted" style="color:#d9c6dc">· ${t.free_transfers} free transfer(s), ${cur()}${t.bank.toFixed(1)}m ITB</span>`;
+  $("#advice").innerHTML = `<b>Recommendation:</b> ${esc(t.advice)} <span class="muted" style="color:#d9c6dc">· ${t.free_transfers} free transfer(s), ${cur()}${t.bank.toFixed(1)}m ITB</span>` +
+    (t.follow_mode && !t.follow_pending ? `<div class="muted" style="color:#d9c6dc;margin-top:4px">Follow the proven is on: gains include a nudge of up to +15% for players proven managers own and are buying, so they read higher than pure expected points.</div>` : "") +
+    (t.diff_mode ? `<div class="muted" style="color:#d9c6dc;margin-top:4px">Differential mode is on: gains are discounted by top-1k ownership.</div>` : "");
   $("#scenarios").innerHTML = t.scenarios.map((s, si) => {
-    const label = s.max_transfers === 0 ? "Roll / no transfer" : `Up to ${s.max_transfers} transfer${s.max_transfers > 1 ? "s" : ""}`;
+    const label = s.max_transfers === 0 ? "Roll / no transfer" : `${s.max_transfers} transfer${s.max_transfers > 1 ? "s" : ""}`;
     return `<div class="sc ${best && s.max_transfers === best.max_transfers ? "best" : ""}">
       <h4>${label}${s.max_transfers > t.free_transfers ? ' <span class="badge v-WATCH">HIT</span>' : ""}</h4>
       <div class="gain">${s.gain >= 0 ? "+" : ""}${f1(s.gain)} <small>weighted xP vs. holding${s.hits ? ` · includes −${s.hits * 4} hit` : ""}</small></div>
@@ -459,7 +486,7 @@ function renderTransfers() {
         const o = state.byId[pr.out], i = state.byId[pr.in];
         const eo = id => (state.eo[id] != null ? ` · ${state.eo[id]}% league EO` : "") + (t.top_eo ? ` · ${t.top_eo[id] ?? 0}% top-1k EO` : "");
         return `<div class="pair drillable" data-si="${si}" data-pi="${pi}" title="Compare and see alternatives"><div class="o">${esc(o.name)}<small>${o.team_short} · ${cur()}${(t.squad.find(x => x.id === o.id)?.sell_price ?? o.price).toFixed(1)} · ${f1(o.xp_total)} xP${eo(o.id)}${priceTag(o)}</small></div><div>→</div>
-          <div class="i">${esc(i.name)}<small>${i.team_short} · ${cur()}${i.price.toFixed(1)} · ${f1(i.xp_total)} xP${eo(i.id)}${priceTag(i)}</small></div></div>`;
+          <div class="i">${esc(i.name)}<small>${i.team_short} · ${cur()}${i.price.toFixed(1)} · ${f1(i.xp_total)} xP${eo(i.id)}${priceTag(i)}${provenTag(i.id)}</small></div></div>`;
       }).join("") || '<div class="pair muted" style="grid-template-columns:1fr">Keep the squad, bank the transfer.</div>'}
       <div class="muted" style="margin-top:6px">Bank after: ${cur()}${(s.bank_after / 10).toFixed(1)}m${s.pairs.length ? " · click a move to drill down" : ""}</div>
       ${state.comp === "ucl" && s.pairs.length ? `<button class="mini-btn on lock" style="margin-top:8px" data-madesc="${si}" title="Updates your saved UCL squad and bank">I've made these transfers</button>` : ""}
@@ -474,6 +501,13 @@ function renderTransfers() {
     $("#xiNote").textContent = `Captain: ${state.byId[best.captains[0]].name} (${f1(state.byId[best.captains[0]].xp_next)} xP)`;
   }
   renderLockBan();
+  if (typeof renderProvenTransfers === "function") renderProvenTransfers();
+}
+/* proven managers' ownership / buying of an incoming player, on transfer suggestions */
+function provenTag(id) {
+  const m = typeof provenMovesFor === "function" ? provenMovesFor(id) : null;
+  if (!m || (m.own < 1 && m.in < 1)) return "";
+  return ` · <span style="color:#2a78d6;font-weight:600">proven: ${m.own}% own${m.in >= 1 ? `, ${m.in}% just bought` : ""}</span>`;
 }
 /* price change due by tomorrow -> small tag on transfer suggestions */
 function priceTag(p) {
@@ -614,7 +648,22 @@ function openDrill(si, pi, pickId) {
   }
   $("#drill").scrollIntoView({ behavior: "smooth", block: "start" });
 }
+$("#maxK").addEventListener("change", async () => {
+  status(`Optimising every plan up to ${$("#maxK").value || "the default number of"} transfers…`, "load");
+  try { await loadTeam(); status(); } catch (err) { status(err.message, "error"); }
+});
+$("#followMode").addEventListener("change", async e => {
+  // the two modes pull in opposite directions, so only one at a time
+  if (e.target.checked && $("#diffMode").checked) { $("#diffMode").checked = false; uiSave("diffMode", false); }
+  uiSave("followMode", e.target.checked);
+  status(e.target.checked ? "Re-optimising towards what proven managers own and are buying…" : "Re-optimising for expected points…", "load");
+  try {
+    await loadTeam(); status();
+    if (state.team?.follow_pending) status("Proven managers are still being screened (first run ~2 min); plans use pure expected points until then.");
+  } catch (err) { status(err.message, "error"); }
+});
 $("#diffMode").addEventListener("change", async e => {
+  if (e.target.checked && $("#followMode").checked) { $("#followMode").checked = false; uiSave("followMode", false); }
   uiSave("diffMode", e.target.checked);
   status(e.target.checked ? "Re-optimising for differentials (loads top-1k ownership the first time, up to a minute)…" : "Re-optimising for expected points…", "load");
   try { await loadTeam(); status(); } catch (err) { status(err.message, "error"); }
@@ -668,6 +717,11 @@ async function loadLeague() {
     renderLeague(); renderPlayers(); renderTransfers();
     saveConfig();
     status();
+    // the recap belongs to the league on screen: rebuild it for the new one if it's showing
+    if (typeof recapData !== "undefined") {
+      recapData = null;
+      if (!$("#recapBody").hidden && state.comp === "fpl") loadRecap();
+    }
   } catch (e) { status(e.message, "error"); }
 }
 function renderLeague() {
@@ -733,6 +787,8 @@ function renderChips() {
   $("#chipsBanner").innerHTML = `<b>Chips available now:</b> ${avail} · current window ends GW${c.window_end}` +
     (c.future_sets.length ? ` · second set (${[...new Set(c.future_sets.map(f => f.chip))].join(", ")}) unlocks GW${c.future_sets[0].start}` : "") +
     (c.has_league ? "" : ` <span class="muted" style="color:#d9c6dc">· load a mini-league to weigh rivals' chips</span>`);
+  renderStrategy(c.strategy);
+  if (typeof renderProvenChips === "function") renderProvenChips();
   const order = { WC: 0, FH: 1, BB: 2, TC: 3 };
   $("#chipCards").innerHTML = [...c.recommendations].sort((a, b) => (b.available - a.available) || order[a.chip] - order[b.chip]).map(r => `
     <div class="sc chipcard ${r.available ? "best" : "unavailable"}">
@@ -779,6 +835,32 @@ function renderChips() {
     $("#wcMoves").innerHTML = `<div class="moves">${outs.map((o, i) => `<div><span class="neg">${esc(o.name)} <span class="muted">${o.team_short}</span></span><span>→</span>
       <span class="posv" style="text-align:right">${esc(ins[i]?.name ?? "")} <span class="muted">${ins[i]?.team_short ?? ""} · ${cur()}${ins[i]?.price.toFixed(1) ?? ""}</span></span></div>`).join("")}</div>`;
   }
+}
+/* joint chip strategy: every chip placed together, valued against the squad you'd own that week */
+const CHIP_NAME = { WC: "Wildcard", FH: "Free Hit", BB: "Bench Boost", TC: "Triple Captain" };
+function renderStrategy(S) {
+  const card = $("#stratCard");
+  if (!S || !S.plans?.length) { card.hidden = true; return; }
+  card.hidden = false;
+  const nm = id => esc(state.byId[id]?.name ?? `#${id}`);
+  const iso = Object.entries(S.isolated_best_gw || {});
+  const moved = iso.filter(([k, gw]) => S.plans[0].chips[k] !== gw);
+  $("#stratNote").textContent = `Total expected points over GW${S.weeks[0]}–${S.weeks[S.weeks.length - 1]}, transfers and hits simulated week by week`;
+  $("#stratBody").innerHTML = S.plans.map((p, pi) => `
+    <div class="strat ${pi === 0 ? "best" : ""}">
+      <div class="strat-h"><b>${pi === 0 ? "Recommended" : "Alternative " + pi}</b>
+        <span class="gain-sm">+${f1(p.gain_vs_no_chips)} xP vs playing no chips</span>
+        <span class="muted">${f1(p.total)} total xP</span></div>
+      <div class="strat-sum">${esc(p.summary)}</div>
+      <div class="scroll"><table class="tbl strat-tl"><thead><tr><th>GW</th><th>Chip</th><th class="num">Team xP</th><th>Moves</th></tr></thead><tbody>
+        ${p.timeline.map(r => `<tr class="${r.chip ? "chiprow" : ""}"><td><b>GW${r.gw}</b></td>
+          <td>${r.chip ? `<span class="badge v-HOLD">${CHIP_NAME[r.chip]}</span>${r.chip_gain != null ? ` +${f1(r.chip_gain)}` : ""}${r.chip === "TC" ? ` · ${nm(r.chip_player)}${r.tc_buy ? " <span class='muted'>(buy)</span>" : ""}` : ""}` : ""}</td>
+          <td class="num">${f1(r.xp)}</td>
+          <td>${r.moves.length ? r.moves.map(m => `${nm(m.out)} → ${nm(m.in)}`).join(", ") + (r.hits ? ` <span class="neg">(−${r.hits * 4})</span>` : "") : '<span class="muted">—</span>'}</td></tr>`).join("")}
+      </tbody></table></div>
+    </div>`).join("") +
+    (moved.length ? `<p class="muted" style="margin-top:8px">Planned together, ${moved.map(([k, gw]) => `${CHIP_NAME[k]} moves from GW${gw} to GW${S.plans[0].chips[k]}`).join("; ")} compared with judging each chip alone. Triple Captain can target a player you'd buy for it (costed as a −${S.tc_buy_cost} hit).</p>` : "") +
+    `<p class="muted">Later gameweeks rest on fixture strength and change as news arrives; re-run weekly. Moves listed are the optimiser's normal transfers in a simulated season, not an instruction.</p>`;
 }
 $("#planChips").addEventListener("click", loadChips);
 $$('.tabs button[data-tab="chips"]').forEach(b => b.addEventListener("click", () => {
@@ -833,10 +915,17 @@ async function run() {
     }
     status();
     showFreshness();
+    if (state.comp === "fpl" && typeof fetchProven === "function" && !provenData) fetchProven();
     // reopen the tab this user was last on
     if (UI.state.tab && !run.restored) {
       run.restored = true;
       $(`.tabs button[data-tab="${UI.state.tab}"]`)?.click();
+    }
+    if (state.comp === "fpl" && !run.subRestored) {
+      run.subRestored = true;
+      if (UI.state["view:players"] === "similar") showSubView("players", "similar");
+      if (UI.state["view:league"] === "recap" && state.league) showSubView("league", "recap");
+      if (UI.state["view:fixtures"] === "pred") showSubView("fixtures", "pred");
     }
     if (!$("#tab-insights").hidden && typeof loadInsights === "function") loadInsights();
   } catch (e) { status(e.message, "error"); }
@@ -861,4 +950,4 @@ async function showUser() {
   } catch (e) { /* redirected to /login */ }
 }
 showUser();
-loadConfig().then(() => (state.comp === "f1" ? f1Load() : run()));
+loadConfig().then(() => (state.comp === "f1" ? f1Load() : state.comp === "cricket" ? ckLoad() : state.comp === "intl" ? inLoad() : run()));

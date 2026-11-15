@@ -99,7 +99,11 @@ $$('.tabs button[data-tab="prices"]').forEach(b => b.addEventListener("click", r
 /* =============================== TOP 10K & EXPERTS */
 async function loadElite() {
   status("Sampling the top 10k (first run fetches ~2,000 team sheets, about a minute)…", "load");
-  try { eliteData = await api("/api/elite"); status(); renderElite(); } catch (e) { status(e.message, "error"); }
+  try {
+    eliteData = await api("/api/elite");
+    if (typeof provenData !== "undefined" && provenData?.summary) eliteData.proven = provenData.summary;
+    status(); renderElite();
+  } catch (e) { status(e.message, "error"); }
 }
 function renderElite() {
   const E = eliteData; if (!E) return;
@@ -117,12 +121,13 @@ function renderElite() {
   const cfgExperts = E.experts || [];
   $("#eliteBody").innerHTML = `
     <div class="filters card">
-      <select id="elSeg">${ucl ? "" : `<option value="top10k" ${seg === "top10k" ? "selected" : ""}>Top 10k (sample of ${E.top10k?.managers ?? 0})</option>`}<option value="top1k" ${seg === "top1k" ? "selected" : ""}>Top 1k (all ${E.top1k?.managers ?? 0})</option><option value="top100" ${seg === "top100" ? "selected" : ""}>Top 100</option></select>
+      <select id="elSeg">${ucl ? "" : `<option value="proven" ${seg === "proven" ? "selected" : ""} ${E.proven ? "" : "disabled"}>Proven managers (${E.proven ? E.proven.managers : "screening…"})</option><option value="top10k" ${seg === "top10k" ? "selected" : ""}>Top 10k (sample of ${E.top10k?.managers ?? 0})</option>`}<option value="top1k" ${seg === "top1k" ? "selected" : ""}>Top 1k (all ${E.top1k?.managers ?? 0})</option><option value="top100" ${seg === "top100" ? "selected" : ""}>Top 100</option></select>
       <span class="muted">${esc(E.sample_note)}</span>
     </div>
     <div class="tiles">${tile(ucl ? "Avg total points" : "Avg GW points", S.avg_points ?? "–")}${ucl ? "" : tile("Avg team value", cur() + S.avg_value + "m") + tile("Avg in the bank", cur() + S.avg_bank + "m")}
       ${ucl ? "" : tile("Avg transfers", S.avg_transfers ?? "–") + tile("Took a hit", (S.hit_takers_pct ?? "–") + "%") + tile("Rolled transfer", (S.rolled_pct ?? "–") + "%")}</div>
-    <div class="banner"><b>Your exposure vs ${{ top100: "the top 100", top1k: "the top 1k" }[seg] || "the top 10k"}:</b> ${threats.length ? `you don't own ${threats.map(t => `<b style="color:#fff">${esc(t.name)}</b> (${t.eo}% EO)`).join(", ")}. Every point they score is ground you lose.` : "you own all their big picks."}
+    ${seg === "proven" ? `<p class="muted">Proven = in the top 10k sample now and ${esc(provenData?.rule || "a repeat record")}: managers who've done it before, not just had a lucky start.</p>` : ""}
+    <div class="banner"><b>Your exposure vs ${{ top100: "the top 100", top1k: "the top 1k", proven: "proven managers" }[seg] || "the top 10k"}:</b> ${threats.length ? `you don't own ${threats.map(t => `<b style="color:#fff">${esc(t.name)}</b> (${t.eo}% EO)`).join(", ")}. Every point they score is ground you lose.` : "you own all their big picks."}
       ${diffs.length ? ` Your differentials: ${diffs.slice(0, 5).map(d => `${esc(nm(d.id))} (${d.eo}%)`).join(", ")}.` : ""}</div>
     ${(() => {
       // differentials: strong projections that the selected top group mostly doesn't own
@@ -130,7 +135,7 @@ function renderElite() {
         .sort((a, b) => b.xp_weighted - a.xp_weighted);
       const byPos = pos => pool.filter(p => p.pos === pos).slice(0, pos === "GKP" ? 2 : 4);
       const pick = ["GKP", "DEF", "MID", "FWD"].flatMap(byPos);
-      const grp = { top100: "top 100", top1k: "top 1k" }[seg] || "top 10k";
+      const grp = { top100: "top 100", top1k: "top 1k", proven: "proven managers" }[seg] || "top 10k";
       return `<div class="card"><div class="card-h"><h3>Differentials vs the ${grp}</h3>
         <span class="muted">Best projected players over the next ${state.gws.length} ${state.comp === "ucl" ? "matchdays" : "gameweeks"} that fewer than 10% of the ${grp} own. If they haul, you gain on almost everyone above you.</span></div>
         <div class="scroll"><table class="tbl mini"><thead><tr><th>Player</th><th class="num">${cur()}</th><th class="num">xP next</th><th class="num">xP horizon</th><th class="num">Owned by ${grp}</th><th class="num">Owned overall</th><th>Next 3</th></tr></thead><tbody>

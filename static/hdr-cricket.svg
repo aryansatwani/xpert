@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 300" preserveAspectRatio="xMaxYMid slice">
+<defs>
+  <radialGradient id="flood" cx="0.5" cy="0.5" r="0.5">
+    <stop offset="0" stop-color="#ffe7a8" stop-opacity="0.55"/>
+    <stop offset="0.35" stop-color="#ffb347" stop-opacity="0.18"/>
+    <stop offset="1" stop-color="#ffb347" stop-opacity="0"/>
+  </radialGradient>
+  <linearGradient id="beam" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#fff2c9" stop-opacity="0.16"/>
+    <stop offset="1" stop-color="#fff2c9" stop-opacity="0"/>
+  </linearGradient>
+</defs>
+<!-- floodlight towers and their glow -->
+<circle cx="1120" cy="40" r="140" fill="url(#flood)"/>
+<circle cx="1480" cy="30" r="170" fill="url(#flood)"/>
+<polygon points="1100,40 1140,40 1240,300 980,300" fill="url(#beam)"/>
+<polygon points="1460,30 1500,30 1620,300 1330,300" fill="url(#beam)"/>
+<g fill="#fff" fill-opacity="0.75">
+  <rect x="1104" y="30" width="32" height="14" rx="2"/><rect x="1462" y="20" width="36" height="14" rx="2"/>
+</g>
+<g fill="#ffe7a8" fill-opacity="0.9">
+  <circle cx="1110" cy="37" r="2.5"/><circle cx="1120" cy="37" r="2.5"/><circle cx="1130" cy="37" r="2.5"/>
+  <circle cx="1469" cy="27" r="2.5"/><circle cx="1480" cy="27" r="2.5"/><circle cx="1491" cy="27" r="2.5"/>
+</g>
+<!-- a ball's seam sweeping across -->
+<path d="M760 330 C 920 180, 1180 120, 1620 150" fill="none" stroke="#ff8a00" stroke-opacity="0.35" stroke-width="3"/>
+<path d="M760 330 C 920 180, 1180 120, 1620 150" fill="none" stroke="#fff" stroke-opacity="0.25" stroke-width="10" stroke-dasharray="2 14"/>
+<!-- stumps -->
+<g fill="#ffc93c" fill-opacity="0.22">
+  <rect x="1290" y="170" width="10" height="130" rx="3"/><rect x="1310" y="170" width="10" height="130" rx="3"/><rect x="1330" y="170" width="10" height="130" rx="3"/>
+  <rect x="1286" y="162" width="28" height="6" rx="3"/><rect x="1316" y="162" width="28" height="6" rx="3"/>
+</g>
+</svg>
