@@ -224,7 +224,8 @@ def simulate(lg, fx, label, fmt):
            "league_logo": (((lg.get("logos") or [{}])[0] or {}).get("href") if label else None),
            "played": len(played), "remaining": len(todo), "sims": SIMS, "table": table,
            "upcoming": [{"id": f["id"], "date": f["date"], "description": f["description"], "teams": f["teams"],
-                         "state": f["state"], "p": round(probs[f["id"]][0], 3), "draw": round(probs[f["id"]][1], 3)}
+                         "state": f["state"], "p": round(probs[f["id"]][0], 3), "draw": round(probs[f["id"]][1], 3),
+                         "venue": f.get("venue"), "home": _home_of(f, bool(label))}
                         for f in todo[:12]],
            "results": [{"date": f["date"], "description": f["description"], "teams": f["teams"], "winner": f["winner"],
                         "result": f["result"]} for f in played[-8:]],
@@ -296,6 +297,12 @@ def ongoing():
     return out
 
 
+def _home_of(f, club):
+    a, b = f["teams"]
+    hs = predict.home_side(a, b, f.get("venue"), "male", club)
+    return a if hs == 1 else b if hs == -1 else None
+
+
 def _sig(x):
     import math
     return 1 / (1 + math.exp(-x))
@@ -347,6 +354,7 @@ def insights(teams, fmt, rating, todo, probs, club):
             "batting_vs_field": round(100 * (b / avg_b - 1), 1), "bowling_vs_field": round(100 * (w / avg_w - 1), 1),
             "edge_pp": {k: pp(v) for k, v in terms.items()}, "edge_total_pp": pp(sum(terms.values())),
             "form_used": bool(W["xi_matchup"] or W["xi_total"]), "home_used": bool(W["home"]),
+            "home_game_pp": pp(W["home"]),
             "key_batters": [{"name": p["name"], "rating": round(p["bat"], 2)} for p in bats],
             "key_bowlers": [{"name": p["name"], "rating": round(p["bowl"], 2)} for p in bowls],
             "remaining": len(rem), "home": home, "away": away, "neutral": neutral,

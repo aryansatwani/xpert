@@ -1024,17 +1024,34 @@ def cricket_record():
             f"SELECT team, rating, matches FROM ratings WHERE fmt=? AND team IN ({q}) ORDER BY rating DESC", (fmt, *full))]
     teams["T20 leagues"] = [dict(r) for r in c.execute(
         f"SELECT team, rating, matches FROM ratings WHERE fmt='T20' AND team IN ({lq}) ORDER BY rating DESC LIMIT 15", league_teams)]
-    scope = list(full) + league_teams
-    sq = ",".join("?" * len(scope))
+    # player_ratings.team is only where a player last appeared in a side's latest XI (blank if he was rested), so
+    # pick candidates first, then scope them by country (full members) or franchise (main leagues)
+    full_set, league_set = set(full), set(league_teams)
     players = {}
+    cand = {}
     for fmt in ("Test", "ODI", "T20"):
-        players[fmt] = {
-            "bat": [dict(r) for r in c.execute(f"SELECT name, team, bat, bat_balls, last_date FROM player_ratings WHERE fmt=? AND team IN ({sq}) "
-                                               "AND bat_balls >= 150 AND last_date >= date('now', '-1 year') ORDER BY bat DESC LIMIT 10", (fmt, *scope))],
-            "bowl": [dict(r) for r in c.execute(f"SELECT name, team, bowl, bowl_balls, last_date FROM player_ratings WHERE fmt=? AND team IN ({sq}) "
-                                                "AND bowl_balls >= 150 AND last_date >= date('now', '-1 year') ORDER BY bowl DESC LIMIT 10", (fmt, *scope))]}
+        for kind in ("bat", "bowl"):
+            cand[(fmt, kind)] = [dict(r) for r in c.execute(
+                f"SELECT player_id, name, team, {kind}, {kind}_balls, last_date FROM player_ratings WHERE fmt=? "
+                f"AND {kind}_balls >= 150 AND last_date >= date('now', '-1 year') ORDER BY {kind} DESC LIMIT 1500", (fmt,))]
+    pids = sorted({p["player_id"] for v in cand.values() for p in v})
+    side = {}
+    for i in range(0, len(pids), 500):
+        chunk = pids[i:i + 500]
+        for r in c.execute(f"""SELECT l.player_id, m.team_type, l.team, max(m.start_date) AS d FROM lineups l
+                               JOIN matches m ON m.id = l.match_id WHERE l.player_id IN ({",".join("?" * len(chunk))})
+                               GROUP BY l.player_id, m.team_type""", chunk):
+            side.setdefault(r["player_id"], {})["national" if r["team_type"] == "international" else "club"] = r["team"]
+    for (fmt, kind), rows in cand.items():
+        keep = []
+        for p in rows:
+            p.update(side.get(p.pop("player_id"), {}))
+            if p.get("national") in full_set or (fmt == "T20" and p.get("club") in league_set):
+                keep.append(p)
+        players.setdefault(fmt, {})[kind] = keep[:10]
     from cricket import logos as c_logos
-    names = {t["team"] for rows in teams.values() for t in rows} | {p["team"] for f in players.values() for k in f.values() for p in k if p.get("team")}
+    names = {t["team"] for rows in teams.values() for t in rows} | {p.get("national") or p["team"] for f in players.values()
+                                                                    for k in f.values() for p in k if p.get("national") or p.get("team")}
     return jsonify({"live": c_live.record(), "backtest": c_db.get_meta("model_metrics"), "status": c_live.status(),
                     "teams": teams, "players": players, "logos": c_logos.table(names)})
 

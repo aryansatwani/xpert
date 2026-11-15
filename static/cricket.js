@@ -238,7 +238,7 @@ function ckRenderTournaments() {
         </tbody></table></div>`;
     }
     const up = c.upcoming.length ? `<details style="margin-top:8px"><summary class="muted">Next fixtures (${c.remaining} left)</summary><table class="tbl"><tbody>
-      ${c.upcoming.map(f => `<tr><td>${when(f.date)}</td><td>${esc(f.description || "")}</td><td><b>${esc(f.teams[0])}</b> ${ckPct(f.p)}</td><td>${f.draw ? "draw " + ckPct(f.draw) : ""}</td><td><b>${esc(f.teams[1])}</b> ${ckPct(Math.max(0, 1 - f.p - f.draw))}</td>
+      ${c.upcoming.map(f => `<tr><td>${when(f.date)}</td><td>${esc(f.description || "")}</td><td><b>${esc(f.teams[0])}</b>${f.home === f.teams[0] ? ' <span class="ck-home" title="Home ground">H</span>' : ""} ${ckPct(f.p)}</td><td>${f.draw ? "draw " + ckPct(f.draw) : ""}</td><td><b>${esc(f.teams[1])}</b>${f.home === f.teams[1] ? ' <span class="ck-home" title="Home ground">H</span>' : ""} ${ckPct(Math.max(0, 1 - f.p - f.draw))}</td><td class="muted">${esc(f.venue || "")}</td>
         <td>${f.state === "in" ? '<span class="ck-live">LIVE</span>' : ""}</td></tr>`).join("")}</tbody></table></details>` : `<p class="muted">All fixtures played.</p>`;
     return `<div class="card"><div class="card-h"><h3>${ckLogo(c.league_logo)}${esc(c.name)}</h3><span class="muted">${c.played} played · ${c.remaining} to play · ${c.sims.toLocaleString()} simulations
       ${c.kind === "league" ? " · playoffs: top 4, IPL style" : ""}</span></div>${body}${up}</div>`;
@@ -257,6 +257,12 @@ $("#ck-tournaments").addEventListener("click", e => {
   ins.hidden = !ins.hidden;
   row.classList.toggle("open", !ins.hidden);
 });
+
+/* a player's national side, plus his latest franchise in T20 (form counts both) */
+function ckTeams(p, fmt) {
+  const t = [p.national, fmt === "T20" ? p.club : null].filter(Boolean);
+  return esc((t.length ? t : [p.team || ""]).join(" · "));
+}
 
 /* the "why" panel: shared by cricket and international football */
 const insSgn = v => (v > 0 ? "+" : v < 0 ? "−" : "±") + Math.abs(v);
@@ -279,7 +285,8 @@ function ckInsight(x, c) {
       <div><h4>Edge over the average side here <span class="muted">(win chance, one game)</span></h4>
         ${insBars([["Team rating", x.edge_pp.rating, `rank ${x.rating_rank} of ${x.field}`],
                    ["Player form", x.edge_pp.form, x.form_used ? "" : "not used for " + c.fmt + " (didn't help backtests)"],
-                   ["Home / away", x.edge_pp.home, x.remaining ? `${x.home} home · ${x.away} away · ${x.neutral} neutral` : "no games left"]],
+                   ["Home / away", x.edge_pp.home, !x.home_used ? "not used for " + c.fmt + " (didn't help backtests)"
+                     : x.remaining ? `${x.home} home · ${x.away} away · ${x.neutral} neutral; each home game ${insSgn(x.home_game_pp)} pts, each away game ${insSgn(-x.home_game_pp)}, so they net out to this over the run-in` : "no games left"]],
                   x.edge_total_pp)}
       </div>
       <div><h4>Squad</h4>
@@ -394,6 +401,6 @@ function ckRenderRecord() {
     <div class="grid-2">${["T20I", "T20 leagues", "ODI", "Test"].map(f => `<div class="card"><div class="card-h"><h3>Team ratings · ${f}</h3><span class="muted">${f === "T20 leagues" ? "franchise sides, Elo from every result" : "full members, Elo from every result"}</span></div>
       <table class="tbl"><tbody>${(teams[f] || []).map((t, i) => `<tr><td>${i + 1}</td><td>${ckLogo(R.logos?.[t.team])}<b>${esc(t.team)}</b></td><td class="num">${Math.round(t.rating)}</td><td class="num muted">${t.matches} matches</td></tr>`).join("")}</tbody></table></div>`).join("")}</div>
     <div class="grid-2">${["T20", "ODI", "Test"].map(f => `<div class="card"><div class="card-h"><h3>In-form players · ${f}</h3><span class="muted">full members &amp; main leagues · 1.00 = format average</span></div>
-      <div class="grid-2"><table class="tbl"><thead><tr><th>Batting</th><th class="num">Form</th></tr></thead><tbody>${(players[f]?.bat || []).map(p => `<tr><td>${ckLogo(R.logos?.[p.team])}${esc(p.name)} <span class="muted">${esc(p.team || "")}</span></td><td class="num">${f2(p.bat)}</td></tr>`).join("")}</tbody></table>
-      <table class="tbl"><thead><tr><th>Bowling</th><th class="num">Form</th></tr></thead><tbody>${(players[f]?.bowl || []).map(p => `<tr><td>${ckLogo(R.logos?.[p.team])}${esc(p.name)} <span class="muted">${esc(p.team || "")}</span></td><td class="num">${f2(p.bowl)}</td></tr>`).join("")}</tbody></table></div></div>`).join("")}</div>`;
+      <div class="grid-2"><table class="tbl"><thead><tr><th>Batting</th><th class="num">Form</th></tr></thead><tbody>${(players[f]?.bat || []).map(p => `<tr><td>${ckLogo(R.logos?.[p.national || p.team])}${esc(p.name)} <span class="muted">${ckTeams(p, f)}</span></td><td class="num">${f2(p.bat)}</td></tr>`).join("")}</tbody></table>
+      <table class="tbl"><thead><tr><th>Bowling</th><th class="num">Form</th></tr></thead><tbody>${(players[f]?.bowl || []).map(p => `<tr><td>${ckLogo(R.logos?.[p.national || p.team])}${esc(p.name)} <span class="muted">${ckTeams(p, f)}</span></td><td class="num">${f2(p.bowl)}</td></tr>`).join("")}</tbody></table></div></div>`).join("")}</div>`;
 }

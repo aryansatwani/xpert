@@ -741,3 +741,5 @@ tr.ck-ins > td { background: var(--bg); padding: 0 !important; white-space: norm
 .ins-chip { background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; font-size: 12px; }
 .ins-res { width: 20px; height: 20px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; font: 700 11px var(--body); color: #fff; }
 .ins-res.w { background: #0b8f5a; } .ins-res.l { background: #d9480f; } .ins-res.n { background: #8b93a8; }
+
+.ck-home { display: inline-block; font: 700 10px var(--body); color: #fff; background: #0b8f5a; border-radius: 3px; padding: 0 4px; vertical-align: 1px; }
