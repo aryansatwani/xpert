@@ -743,3 +743,8 @@ tr.ck-ins > td { background: var(--bg); padding: 0 !important; white-space: norm
 .ins-res.w { background: #0b8f5a; } .ins-res.l { background: #d9480f; } .ins-res.n { background: #8b93a8; }
 
 .ck-home { display: inline-block; font: 700 10px var(--body); color: #fff; background: #0b8f5a; border-radius: 3px; padding: 0 4px; vertical-align: 1px; }
+
+/* in-form player tables: two per card, stack when narrow; long country/franchise labels wrap instead of overflowing */
+.ck-pl { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; min-width: 0; }
+.ck-pl .tbl td:first-child { white-space: normal; overflow-wrap: anywhere; }
+.ck-pl .ck-tm { display: block; font-size: 11px; line-height: 1.3; margin-left: 0; }
