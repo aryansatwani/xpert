@@ -41,6 +41,13 @@ FORM_HALF_LIFE = 730          # days
 K_OUTS, K_BALLS, K_BOWL = 5.0, 60.0, 120.0   # shrinkage: dismissals / balls faced / balls bowled of "average player"
 TOP_BAT, TOP_BOWL = 7, 5
 HOME_MIN, HOME_SHARE = 3, 0.5
+# opponent strength in player form: runs count for more against a stronger bowling XI (opp_bowl ** OPP_ADJ), wickets
+# for more and runs conceded for less against a stronger batting XI; games against associate national sides count as
+# ASSOC_WEIGHT of a game. Backtest (T20 pre-match, 2025+): opponent adjustment 0.622 -> 0.616 log-loss; down-weighting
+# associate games made it worse at every weight tried (0.25, 0.5), so it stays at 1.
+OPP_ADJ, ASSOC_WEIGHT = 1.0, 1.0
+FULL_MEMBERS = {"Afghanistan", "Australia", "Bangladesh", "England", "India", "Ireland", "New Zealand", "Pakistan",
+                "South Africa", "Sri Lanka", "West Indies", "Zimbabwe"}
 MODEL_PATH = lambda: os.path.join(db.ROOT, "models.pkl")
 
 XI = ["xi_edge", "xi_bat_edge"]   # player form of the two XIs, collapsed so the trees can't memorise matches
@@ -119,8 +126,12 @@ class Form:
         bowls = sorted((r[1] for r in rs), reverse=True)[:TOP_BOWL]
         return float(np.mean(bats)), float(np.mean(bowls))
 
-    def update(self, rows, fmt, day):
+    def update(self, rows, fmt, day, opp=None):
+        """opp: team -> (opposing XI batting, opposing XI bowling, evidence weight), measured before the match."""
+        opp = opp or {}
         for r in rows:
+            ob, ow, wt = opp.get(r["team"], (None, None, 1.0))
+            ob, ow = (ob or 1.0) ** OPP_ADJ, (ow or 1.0) ** OPP_ADJ
             key = (r["player_id"], fmt)
             s = self.p.get(key)
             if s:
@@ -128,12 +139,12 @@ class Form:
                 s[:] = [day] + [x * f for x in s[1:]]
             else:
                 s = self.p[key] = [day, 0, 0, 0, 0, 0, 0]
-            add = [r["bat_runs"], r["bat_balls"], r["bat_out"], r["bowl_balls"], r["bowl_runs"], r["bowl_wkts"]]
+            add = [(r["bat_runs"] or 0) * ow, r["bat_balls"] or 0, r["bat_out"] or 0,
+                   r["bowl_balls"] or 0, (r["bowl_runs"] or 0) / ob, (r["bowl_wkts"] or 0) * ob]
+            add = [v * wt for v in add]
             for i, v in enumerate(add):
-                s[i + 1] += v or 0
-            t = self.tot[fmt]
-            t += np.array([r["bat_runs"] or 0, r["bat_balls"] or 0, r["bat_out"] or 0,
-                           r["bowl_balls"] or 0, r["bowl_runs"] or 0, r["bowl_wkts"] or 0], dtype=float)
+                s[i + 1] += v
+            self.tot[fmt] += np.array(add, dtype=float)
 
 
 def ground(venue):
@@ -217,7 +228,10 @@ def replay():
         if r.first_total and not r.method and r.fmt != "Test":
             vp[0] += r.first_total; vp[1] += 1
             fp[0] += r.first_total; fp[1] += 1
-        form.update(rows, r.fmt, day)
+        intl = r.team_type == "international"
+        weak = lambda t: intl and t.replace(" Women", "") not in FULL_MEMBERS
+        form.update(rows, r.fmt, day, {r.team1: (s2[0], s2[1], ASSOC_WEIGHT if weak(r.team2) else 1.0),
+                                       r.team2: (s1[0], s1[1], ASSOC_WEIGHT if weak(r.team1) else 1.0)})
         for t, xi in ((r.team1, xi1), (r.team2, xi2)):
             if xi:
                 last_xi[(t, r.fmt)] = (r.start_date, xi)
