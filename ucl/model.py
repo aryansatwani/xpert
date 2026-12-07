@@ -364,7 +364,7 @@ def build(horizon=6, decay=0.9):
                 ist = None
         hazard = ist["hazard_gw"] if ist else 0.0
 
-        xp_by, fx_by = [], []
+        xp_by, fx_by, p_blank, next_ts = [], [], None, None
         for i, md in enumerate(mds):
             if status == "u":
                 avail = 0.0
@@ -393,6 +393,12 @@ def build(horizon=6, decay=0.9):
                 pts += 3 * p_potm
                 pts += 2 * pen90 * m90 - 1 * yc90 * m90
                 total += pts
+                if i == 0:  # chance of a blank next matchday: no goal, assist or (GK/DEF) clean sheet, or not playing
+                    ret = 1 - math.exp(-(xg_m + xa_m))
+                    if pos in ("GKP", "DEF"):
+                        ret = 1 - (1 - ret) * (1 - p6 * math.exp(-f["ga"]))
+                    p_blank = (p_blank if p_blank is not None else 1.0) * (1 - ret * pp)
+                    next_ts = next_ts or (f["kickoff"].timestamp() if f.get("kickoff") else None)
                 fl.append({"opp": tname[f["opp"]]["countryCode"] if tname.get(f["opp"]) else str(f["opp"]),
                            "opp_name": tname[f["opp"]]["webName"] if tname.get(f["opp"]) else "",
                            "home": f["home"], "att": round(f["att_mult"], 2), "cs": round(math.exp(-f["ga"]), 2),
@@ -422,7 +428,8 @@ def build(horizon=6, decay=0.9):
             "last4_mins": int(fm_mins),
             "shots90": round(stats.get("shots", (0, 0))[1], 2) if stats else None, "kp90": round(stats.get("chances_created", (0, 0))[1], 2) if stats else None,
             "xgchain90": None, "xgbuildup90": None, "npxg90": round(stats.get("non_penalty_xg", (0, 0))[1], 3) if stats else None,
-            "xp": xp_by, "xp_next": xp_by[0] if xp_by else 0, "xp_total": round(sum(xp_by), 2),
+            "xp": xp_by, "xp_next": xp_by[0] if xp_by else 0,
+            "p_blank": round(p_blank, 3) if p_blank is not None else 1.0, "next_kickoff": next_ts, "xp_total": round(sum(xp_by), 2),
             "xp_weighted": round(sum(x * w for x, w in zip(xp_by, weights)), 2), "fixtures": fx_by,
             "transfers_in_event": int(_f(p.get("mTransferIn"))), "transfers_out_event": int(_f(p.get("mTransferOut"))),
             "workload": wl, "flags": ([news] if news and status != "a" else []) + (["unlikely to start next game (UEFA)"] if "Unlikely" in (p.get("trained") or "") else []),
@@ -447,7 +454,8 @@ def build(horizon=6, decay=0.9):
         "understat_matched": 0, "next_deadline": deadline.timestamp() if deadline else None,
         "calibration": calib, "deadline_text": cons.get("deadline"),
         "rules": {"budget": float(cons.get("maxTeamValue", 100)), "team_limit": int(cons.get("maxTeamPlayers", 3)),
-                  "ft_per_gw": 2, "ft_max": 2, "hit": 4, "chips": ["wildcard", "limitless"]},
+                  "ft_per_gw": 2, "ft_max": 2, "hit": 4, "chips": ["wildcard", "limitless"],
+                  "subs_between_days": next((int(m.get("subsAllowed") or 0) for m in fx_all if m["mdId"] == md_now), 0)},
         "sources": {"fotmob": {"ok": bool(want), "matched": len(want), "with_logs": len(raws), "error": fm_error},
                     "espn": {"ok": False, "error": "not used for UCL", "fixtures": 0},
                     "load_priors": priors,

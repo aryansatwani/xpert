@@ -379,7 +379,7 @@ function renderTeam() {
   if (t.free_hit_gw) $("#fhNote").innerHTML = `<b>Your Free Hit is over.</b> The GW${t.free_hit_gw} team was for that week only. FPL has put back your GW${t.picks_gw} squad and bank, so everything here uses that squad. Nothing to undo: just plan your GW${state.gws[0]} transfers from it.`;
   const xi = t.squad.filter(p => p.slot <= 11), bench = t.squad.filter(p => p.slot > 11).sort((a, b) => a.slot - b.slot);
   const cap = t.squad.find(p => p.is_captain)?.id, vice = t.squad.find(p => p.is_vice)?.id;
-  $("#pitch").innerHTML = pitch(xi, bench, { captain: cap, vice });
+  $("#pitch").innerHTML = pitch(xi, bench, { captain: cap, vice, xpFor: t.lineup?.two_days ? p => `${f1(p.xp_next)} · ${dayName(t, p.match_day)}` : undefined });
   renderLineupNote(t, xi, bench, cap, vice);
   if (!state.selected || !t.squad.some(p => p.id === state.selected)) state.selected = null;
   renderDetail();
@@ -396,8 +396,39 @@ function renderTeam() {
       <td class="num"><b>${f1(p.xp_total)}</b></td></tr>`).join("") + "</tbody>";
 }
 
+/* UCL matchdays run over two days: which day a player's match is on */
+function dayName(t, d) {
+  const iso = t.day_dates?.[d];
+  return iso ? new Date(iso + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "short" }) : d ? `day ${d}` : "–";
+}
+/* UCL: the plan for the matchday - who starts, who comes on if a day-1 starter blanks, where the armband goes */
+function uclPlanHtml(t, L, nameOf) {
+  if (!L) return "";
+  const nm = id => `<b>${esc(nameOf(id))}</b>`;
+  if (!L.two_days) return "All of this matchday's games are on one day, so there are no substitutions to plan.";
+  const d1 = dayName(t, 1), d2 = dayName(t, 2);
+  const parts = [`Start players who play on <b>${d1}</b> where it costs little; ${d2} players wait on the bench.`];
+  if (L.swaps.length) parts.push(`After ${d1}'s games (up to ${L.subs_allowed} substitution${L.subs_allowed === 1 ? "" : "s"}): ` +
+    L.swaps.map(s => `if ${nm(s.out)} blanks (${Math.round(s.p_blank * 100)}% chance), bring on ${nm(s.in)}`).join("; ") + ".");
+  else parts.push(`No ${d2} bench player is worth bringing on for a ${d1} starter.`);
+  const C = L.captain_switch;
+  if (C?.switchable) parts.push(`Captain ${nm(C.captain)} (${d1}); if he blanks, move the armband to ${nm(C.switch_to)} (${d2}).`);
+  const gk = L.xi.find(id => (state.byId[id] || {}).pos === "GKP"), gkSwap = L.swaps.find(s => s.out === gk);
+  if (!L.keepers_split) parts.push(`<span style="color:#e90052">Both your keepers play on the same day, so there's no keeper switch.</span> Transfer plans give extra credit for keepers on different days.`);
+  else if (gkSwap) parts.push(`Your keepers play on different days: that's the ${nm(gk)} → ${nm(gkSwap.in)} switch above.`);
+  else if (L.days[gk] === 2) parts.push(`Your keepers play on different days, but ${nm(gk)} (${d2}) projects clearly more, so he starts and there's no switch to make.`);
+  else parts.push(`Your keepers play on different days; a switch isn't worth one of your substitutions this time.`);
+  return parts.join(" ");
+}
+
 /* The pitch is the highest-xP line-up for the coming gameweek; say what that changes from the one last set on FPL */
 function renderLineupNote(t, xi, bench, cap, vice) {
+  if (t.lineup) {
+    const n = pos => xi.filter(p => p.pos === pos).length;
+    $("#pitchTitle").textContent = `Best line-up · MD${state.gws[0]} · ${n("DEF")}-${n("MID")}-${n("FWD")}`;
+    $("#lineupNote").innerHTML = uclPlanHtml(t, t.lineup, id => t.squad.find(p => p.id === id)?.name ?? "–") + " The Transfers tab shows the plan after the recommended moves.";
+    return;
+  }
   const name = id => `<b>${esc(t.squad.find(p => p.id === id)?.name ?? "–")}</b>`;
   const n = pos => xi.filter(p => p.pos === pos).length;
   const unit = state.comp === "ucl" ? "MD" : "GW";
@@ -519,11 +550,13 @@ function renderTransfers() {
   }).join("");
   $("#drill").hidden = true;
   if (best) {
-    const xi = best.xi_next.map(i => state.byId[i]), bench = best.bench_next.map(i => state.byId[i]).sort((a, b) => (b.pos === "GKP") - (a.pos === "GKP") || b.xp_next - a.xp_next);
+    const xi = best.xi_next.map(i => state.byId[i]), bench = best.lineup ? best.bench_next.map(i => state.byId[i]) : best.bench_next.map(i => state.byId[i]).sort((a, b) => (b.pos === "GKP") - (a.pos === "GKP") || b.xp_next - a.xp_next);
     const capOrder = [...xi].sort((a, b) => b.xp_next - a.xp_next);
     const incoming = new Set(best.in);
-    $("#xiPitch").innerHTML = pitch(xi, bench, { captain: best.captains[0], vice: capOrder.find(p => p.id !== best.captains[0])?.id, verdictFor: p => incoming.has(p.id) ? "IN" : null });
+    $("#xiPitch").innerHTML = pitch(xi, bench, { captain: best.captains[0], vice: best.lineup?.vice ?? capOrder.find(p => p.id !== best.captains[0])?.id, verdictFor: p => incoming.has(p.id) ? "IN" : null,
+      xpFor: best.lineup?.two_days ? p => `${f1(p.xp_next)} · ${dayName(t, best.lineup.days[p.id])}` : undefined });
     $("#xiNote").textContent = `Captain: ${state.byId[best.captains[0]].name} (${f1(state.byId[best.captains[0]].xp_next)} xP)`;
+    if (best.lineup) $("#xiNote").innerHTML = uclPlanHtml(t, best.lineup, id => state.byId[id]?.name ?? "–");
   }
   renderLockBan();
   if (typeof renderProvenTransfers === "function") renderProvenTransfers();

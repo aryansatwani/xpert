@@ -28,12 +28,14 @@ def _pool(players, squad_ids, weights, locked=(), banned=(), sizes=None):
 
 def optimise(players, squad_ids, sell_prices, bank, free_transfers, weights,
              max_transfers=None, hit_cost=4, locked=(), banned=(), bench_weight=BENCH_WEIGHT, pool_sizes=None,
-             team_limit=3, exact_transfers=False):
+             team_limit=3, exact_transfers=False, split=None):
     """
     squad_ids: current 15 element ids; sell_prices: {id: selling price in tenths}; bank in tenths.
     weights: one per projected GW; GWs with weight 0 are ignored (lets chips evaluate single weeks).
     bench_weight: 1.0 simulates Bench Boost (bench points count fully).
     exact_transfers: make exactly max_transfers transfers (scenario cards), not up to that many.
+    split: {"ids": {player id: day}, "bonus": points} rewards a squad holding players from these ids on two different days
+           (UCL keepers: start the day-1 keeper and switch to the day-2 one if he blanks), in the first projected week.
     Returns dict with transfers, xi/captain per GW and objective.
     """
     squad_ids = set(squad_ids)
@@ -74,6 +76,11 @@ def optimise(players, squad_ids, sell_prices, bank, free_transfers, weights,
     for i in banned:
         if i in x and i not in squad_ids:
             prob += x[i] == 0
+    if split and split.get("bonus"):
+        y = pulp.LpVariable("split", cat="Binary")
+        for d in (1, 2):
+            prob += y <= pulp.lpSum(x[p["id"]] for p in pool if split["ids"].get(p["id"]) == d)
+        prob.setObjective(prob.objective + split["bonus"] * weights[T[0]] * y)
     for t in T:
         prob += pulp.lpSum(s[p["id"], t] for p in pool) == 11
         prob += pulp.lpSum(c[p["id"], t] for p in pool) == 1

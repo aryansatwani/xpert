@@ -1,5 +1,8 @@
 """UCL squad analysis. UEFA only reveals a user's team after logging in to UEFA, so the squad is entered once
 in the app (squad builder) and saved to the user's account."""
+from datetime import datetime, timezone
+from itertools import combinations
+
 from fpl.optimizer import CHIP_POOL, optimise
 from fpl.team import best_order, _pair, _transfer_advice, _verdict, scenario_count
 
@@ -20,9 +23,11 @@ def analyse(model, squad_cfg, hit_cost=4, locked=(), banned=(), with_scenarios=T
     for i in squad_ids:
         team_counts[by_id[i]["team"]] = team_counts.get(by_id[i]["team"], 0) + 1
 
+    days = match_days(model)
+    subs = rules.get("subs_between_days", 0)
+    plan = plan_lineup(squad_ids, by_id, days, subs)
     squad = []
-    xi_guess = sorted(squad_ids, key=lambda i: -by_id[i]["xp_next"])
-    for slot, i in enumerate(best_order(squad_ids, by_id), start=1):
+    for slot, i in enumerate(plan["xi"] + plan["bench"], start=1):
         p = by_id[i]
         budget = sell[i] + bank
         alts = [q for q in players if q["pos"] == p["pos"] and q["id"] not in squad_ids and q["now_cost"] <= budget
@@ -30,15 +35,18 @@ def analyse(model, squad_cfg, hit_cost=4, locked=(), banned=(), with_scenarios=T
         best = max(alts, key=lambda q: sum(x * w for x, w in zip(q["xp"], weights)), default=None)
         squad.append({**p, "slot": slot, "multiplier": 1, "is_captain": False, "is_vice": False,
                       "sell_price": sell[i] / 10, **_verdict(p, best, bank, sell, weights)})
-    xi = [s for s in squad if s["slot"] <= 11]
-    cap = max(xi, key=lambda s: s["xp_next"])
-    cap["is_captain"] = True
+    for s_ in squad:
+        s_["is_captain"], s_["is_vice"] = s_["id"] == plan["captain"], s_["id"] == plan["vice"]
+        s_["match_day"] = plan["days"][s_["id"]]
+    keeper = keeper_bonus(model)
 
     scenarios = []
     if with_scenarios:
         for k in range(0, scenario_count(ft, max_k) + 1):
             r = optimise(opt_players or players, squad_ids, sell, bank, ft, weights, max_transfers=k, hit_cost=hit_cost,
-                         locked=locked, banned=banned, team_limit=rules["team_limit"], exact_transfers=True)
+                         locked=locked, banned=banned, team_limit=rules["team_limit"], exact_transfers=True,
+                         split={"ids": {p["id"]: _day(p, days) for p in players if p["pos"] == "GKP"}, "bonus": keeper}
+                         if len(set(days.values())) > 1 else None)
             if r:
                 r["max_transfers"] = k
                 scenarios.append(r)
@@ -47,6 +55,10 @@ def analyse(model, squad_cfg, hit_cost=4, locked=(), banned=(), with_scenarios=T
         s["gain"] = round(s["objective"] - base, 2)
         s["pairs"] = _pair(s["out"], s["in"], by_id)
     best = max(scenarios, key=lambda s: s["objective"]) if scenarios else None
+    for sc in scenarios:  # each plan's line-up for the coming matchday, planned around the two days
+        lp = plan_lineup(sc["squad"], by_id, days, subs)
+        sc.update(xi_next=lp["xi"], bench_next=lp["bench"], lineup=lp)
+        sc["captains"] = [lp["captain"]] + sc["captains"][1:]
     return {
         "entry": {"id": None, "name": squad_cfg.get("name") or "My UCL team", "manager": "", "overall_rank": None,
                   "points": sum(by_id[i]["total_points"] for i in squad_ids), "gw_points": None, "leagues": [], "chips_used": []},
@@ -54,8 +66,110 @@ def analyse(model, squad_cfg, hit_cost=4, locked=(), banned=(), with_scenarios=T
         "squad_value": round((sum(sell.values()) + bank) / 10, 1),
         "squad": squad, "scenarios": scenarios, "best": best,
         "advice": _transfer_advice(scenarios, best, ft) if scenarios else "",
-        "comp": "ucl",
+        "comp": "ucl", "lineup": plan, "keeper_bonus": keeper,
+        "day_dates": {str(v): k.isoformat() for k, v in days.items()},
     }
+
+
+# ------------------------------------------------------------------ line-up across a two-day matchday
+FORMATION = {"GKP": (1, 1), "DEF": (3, 5), "MID": (2, 5), "FWD": (1, 3)}
+BLANK_PTS = 1.5  # roughly what a starter who blanks still scores (appearance points)
+
+
+def match_days(model):
+    """{date: day number} for the coming matchday (day 1 = its first date), from every fixture's kickoff."""
+    dates = sorted({datetime.fromtimestamp(p["next_kickoff"], timezone.utc).date() for p in model["players"] if p.get("next_kickoff")})
+    return {d: k + 1 for k, d in enumerate(dates)}
+
+
+def _day(p, days):
+    return days.get(datetime.fromtimestamp(p["next_kickoff"], timezone.utc).date()) if p.get("next_kickoff") else None
+
+
+def _legal(counts):
+    return all(lo <= counts.get(pos, 0) <= hi for pos, (lo, hi) in FORMATION.items())
+
+
+def plan_lineup(ids, by_id, days, subs):
+    """Best XI, bench order and captain for a matchday played over two days, when up to `subs` substitutions can be made
+    between the days (a bench player whose match hasn't started replaces a starter whose match has).
+
+    Value of a line-up = xP of the XI + captain + the expected gain from those substitutions: a day-1 starter who blanks
+    (chance p_blank) can be swapped for a day-2 bench player (worth his xP instead of ~BLANK_PTS). The armband can move
+    the same way. All line-ups are tried."""
+    ps = [by_id[i] for i in ids]
+    by_pos = {pos: [p for p in ps if p["pos"] == pos] for pos in FORMATION}
+    day = {p["id"]: _day(p, days) for p in ps}
+    two_days = len(set(days.values())) > 1
+    best = None
+    for gk in by_pos["GKP"]:
+        for d in range(FORMATION["DEF"][0], FORMATION["DEF"][1] + 1):
+            for f in range(FORMATION["FWD"][0], FORMATION["FWD"][1] + 1):
+                m = 10 - d - f
+                if not FORMATION["MID"][0] <= m <= FORMATION["MID"][1]:
+                    continue
+                for de in combinations(by_pos["DEF"], d):
+                    for mi in combinations(by_pos["MID"], m):
+                        for fw in combinations(by_pos["FWD"], f):
+                            xi = [gk, *de, *mi, *fw]
+                            v = _value(xi, [p for p in ps if p not in xi], day, subs if two_days else 0)
+                            if best is None or v[0] > best[0]:
+                                best = (v[0], xi, v[1], v[2])
+    _, xi, swaps, cap = best
+    bench = [p for p in ps if p not in xi]
+    # keeper first (as UEFA lists it), then day-2 players before day-1 ones, best first
+    bench.sort(key=lambda p: (p["pos"] != "GKP", day[p["id"]] == 1, -p["xp_next"]))
+    gks = by_pos["GKP"]
+    return {"xi": [p["id"] for p in xi], "bench": [p["id"] for p in bench], "captain": cap["captain"], "vice": cap["switch_to"],
+            "swaps": swaps, "captain_switch": cap, "days": {p["id"]: day[p["id"]] for p in ps}, "two_days": two_days,
+            "subs_allowed": subs, "keepers_split": len({day[g["id"]] for g in gks}) > 1}
+
+
+def _value(xi, bench, day, subs):
+    total = sum(p["xp_next"] for p in xi)
+    counts = {pos: sum(1 for p in xi if p["pos"] == pos) for pos in FORMATION}
+    # substitutions: best pairs (day-1 starter out, day-2 bench player in), keeping a legal formation
+    pairs = []
+    for s in xi:
+        if day[s["id"]] != 1:
+            continue
+        for b in bench:
+            if day[b["id"]] != 2 or b["status"] == "u" or (s["pos"] == "GKP") != (b["pos"] == "GKP"):
+                continue
+            gain = s["p_blank"] * max(0.0, b["xp_next"] - BLANK_PTS)
+            if gain > 0:
+                pairs.append((gain, s, b))
+    pairs.sort(key=lambda x: -x[0])
+    used, swaps, c = set(), [], dict(counts)
+    for gain, s, b in pairs:
+        if len(swaps) >= subs or s["id"] in used or b["id"] in used:
+            continue
+        c2 = dict(c); c2[s["pos"]] -= 1; c2[b["pos"]] += 1
+        if not _legal(c2):
+            continue
+        c, used = c2, used | {s["id"], b["id"]}
+        swaps.append({"out": s["id"], "in": b["id"], "gain": round(gain, 2), "p_blank": s["p_blank"]})
+    total += sum(x["gain"] for x in swaps)
+    # captain: a day-1 captain who blanks can hand the armband to a day-2 starter
+    best_cap = None
+    day2 = sorted((p for p in xi if day[p["id"]] == 2), key=lambda p: -p["xp_next"])
+    for cpt in xi:
+        alt = day2[0] if day[cpt["id"]] == 1 and day2 and subs else None
+        v = cpt["xp_next"] + (cpt["p_blank"] * max(0.0, alt["xp_next"] - BLANK_PTS) if alt else 0.0)
+        if best_cap is None or v > best_cap[0]:
+            best_cap = (v, {"captain": cpt["id"], "switch_to": (alt or max((p for p in xi if p is not cpt), key=lambda p: p["xp_next"]))["id"],
+                            "switchable": alt is not None, "gain": round(v - cpt["xp_next"], 2)})
+    return total + best_cap[0], swaps, best_cap[1]
+
+
+def keeper_bonus(model):
+    """What owning keepers on different days is worth: the usual chance a starting keeper blanks times what a decent
+    backup keeper then adds. Used as a bonus in the transfer optimiser."""
+    gks = sorted((p for p in model["players"] if p["pos"] == "GKP" and p["status"] == "a"), key=lambda p: -p["xp_next"])[:12]
+    if len(gks) < 4:
+        return 0.0
+    mid = lambda xs: sorted(xs)[len(xs) // 2]
+    return round(mid([g["p_blank"] for g in gks]) * max(0.0, mid([g["xp_next"] for g in gks]) - BLANK_PTS), 2)
 
 
 def chips(model, squad_cfg):
