@@ -126,6 +126,17 @@ def snapshot_user(user, gameday, deadline, rec):
     data._write(p, allr)
 
 
+def user_scores(user, last_round):
+    """Points scored by the team XPERT recommended to this user, for each finished race."""
+    try:
+        with open(os.path.join(_dir(), "users.json"), encoding="utf-8") as f:
+            mine = json.load(f).get(user, {})
+    except (OSError, ValueError):
+        return []
+    return [{"gw": int(gd), "points": _score_team(r["team"], r["drs"], _actual(int(gd)))}
+            for gd, r in sorted(mine.items(), key=lambda kv: int(kv[0])) if int(gd) <= last_round]
+
+
 def summary(user, last_round):
     raw = []
     for r in range(2, last_round + 1):

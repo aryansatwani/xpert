@@ -189,7 +189,9 @@ flowchart LR
 | Official FPL API | players, prices, xG/xA/xGI/xGC, defensive contributions, saves, bonus, minutes, injury flags, fixtures, your squad, transfers, mini-leagues, live scoring rules |
 | Understat (`getLeagueData`) | team xG/xGA per match (fixture difficulty, home/away splits, form trends), player shots, key passes, xGChain, xGBuildup |
 | FotMob (unofficial API) | 12-month match logs in **every competition** (PL, UCL/UEL/UECL, FA Cup, EFL Cup, internationals): minutes, starts, bench, position played, rating, G/A, home/away; injuries; squads |
-| ESPN (unofficial API) | upcoming UCL/UEL/UECL/FA Cup/EFL Cup fixtures for PL clubs (midweek congestion) |
+| UEFA match feed | UCL/UEL/UECL fixtures for PL clubs (midweek congestion) |
+| Wikipedia API | FA Cup and EFL Cup ties for PL clubs (midweek congestion) |
+| ESPN (unofficial API) | market odds for match predictions; backup for cup and European fixtures |
 
 FBref was considered, but it sits behind Cloudflare bot protection and lost its detailed Opta stats in 2025, so it isn't used. FotMob and ESPN are unofficial: if either fails, the app falls back to Premier League data and the footer says so. If a player is matched to the wrong FotMob player, add `{"<fpl id>": <fotmob id>}` to `mappings.json`.
 

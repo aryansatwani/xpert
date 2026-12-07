@@ -18,6 +18,9 @@ MIN = 60
 HOUR = 3600
 FETCH_DEADLINE = 60  # seconds a single download may take in total, however slowly the server trickles data
 HOST_COOLDOWN = 10 * MIN  # after a site fails every retry, skip it (use cached copies) for this long
+REFUSED_COOLDOWN = 3 * HOUR  # after a site refuses us (401/403), leave it alone for longer
+MAINTENANCE_HOSTS = {"understat.com"}  # answers "We will come back soon" with status 200 when it is down
+OPTIONAL_HOSTS = {"www.fotmob.com", "site.api.espn.com"}  # the models work without these
 
 _host_down_until = {}
 
@@ -41,6 +44,15 @@ def _fetch(url, timeout=25, headers=None, deadline=FETCH_DEADLINE):
         raise HostDown(f"{_host(url)} unreachable recently; using cached data")
     start = time.monotonic()
     with _session.get(url, timeout=(10, timeout), headers=headers, stream=True) as r:
+        if r.status_code == 429 and _host(url) == "en.wikipedia.org":  # asked to slow down: do so, and use cached pages
+            wait = r.headers.get("Retry-After", "")
+            _host_down_until[_host(url)] = time.time() + max(int(wait) if wait.isdigit() else 0, 2 * MIN)
+            raise HostDown("Wikipedia asked us to slow down")
+        if r.status_code in (401, 403) and _host(url) in OPTIONAL_HOSTS:
+            _host_down_until[_host(url)] = time.time() + REFUSED_COOLDOWN
+            print(f"[fetch] {_host(url)} refused the request ({r.status_code}); leaving it alone for "
+                  f"{REFUSED_COOLDOWN // HOUR} h", flush=True)
+            raise HostDown(f"{_host(url)} is refusing XPERT's requests ({r.status_code})")
         r.raise_for_status()
         chunks = []
         for chunk in r.iter_content(64 * 1024):
@@ -68,6 +80,10 @@ def _get(url, key, ttl, headers=None):
         except Exception as e:  # network hiccup / rate limit: back off, then fall back to stale cache
             last_err = e
             if isinstance(e, HostDown):
+                break
+            if isinstance(e, ValueError) and _host(url) in MAINTENANCE_HOSTS:  # a web page instead of data
+                _host_down_until[_host(url)] = time.time() + HOUR
+                print(f"[fetch] {_host(url)} is down for maintenance; using cached data for an hour", flush=True)
                 break
             time.sleep(1.5 * (attempt + 1))
     else:
@@ -125,28 +141,29 @@ def _is_historical(root, fn):
 
 
 def clear_cache(keep_elements=True):
-    """Refresh: delete everything that can change. Historical data is always kept (it never changes)."""
+    """Refresh: mark everything that can change as out of date, so it is downloaded again. The old copies stay as a
+    fallback in case a source is down. Historical data never changes, so it is left alone."""
     for root, _, files in os.walk(CACHE_DIR):
         if keep_elements and os.path.basename(root) == "element":
             continue
         for fn in files:
             if _is_historical(root, fn):
                 continue
-            os.remove(os.path.join(root, fn))
+            os.utime(os.path.join(root, fn), (0, 0))
 
 
 def freshness():
     """When each source was last downloaded (epoch seconds), for the 'last refreshed' display."""
     def mtime(key):
         p = os.path.join(CACHE_DIR, key)
-        return os.path.getmtime(p) if os.path.exists(p) else None
+        return (os.path.getmtime(p) or None) if os.path.exists(p) else None  # 0 = marked out of date
 
     def oldest(sub, prefix=""):
         d = os.path.join(CACHE_DIR, sub)
         if not os.path.isdir(d):
             return None
         ts = [os.path.getmtime(os.path.join(d, f)) for f in os.listdir(d) if f.startswith(prefix)]
-        return min(ts) if ts else None
+        return (min(ts) or None) if ts else None
 
     season = _current_season()
     return {
@@ -155,7 +172,7 @@ def freshness():
         "Player histories": oldest("element"),
         "Understat xG": mtime(f"understat_{season}.json"),
         "FotMob match logs": oldest("fotmob", "player_"),
-        "ESPN cup/Europe fixtures": oldest("espn", "uefa"),
+        "Cup & Europe fixtures": oldest("cups"),
     }
 
 

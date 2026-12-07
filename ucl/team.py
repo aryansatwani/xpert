@@ -1,7 +1,7 @@
 """UCL squad analysis. UEFA only reveals a user's team after logging in to UEFA, so the squad is entered once
 in the app (squad builder) and saved to the user's account."""
 from fpl.optimizer import CHIP_POOL, optimise
-from fpl.team import _pair, _transfer_advice, _verdict, scenario_count
+from fpl.team import best_order, _pair, _transfer_advice, _verdict, scenario_count
 
 
 def analyse(model, squad_cfg, hit_cost=4, locked=(), banned=(), with_scenarios=True, opt_players=None, max_k=None):
@@ -22,7 +22,7 @@ def analyse(model, squad_cfg, hit_cost=4, locked=(), banned=(), with_scenarios=T
 
     squad = []
     xi_guess = sorted(squad_ids, key=lambda i: -by_id[i]["xp_next"])
-    for slot, i in enumerate(_best_order(squad_ids, by_id), start=1):
+    for slot, i in enumerate(best_order(squad_ids, by_id), start=1):
         p = by_id[i]
         budget = sell[i] + bank
         alts = [q for q in players if q["pos"] == p["pos"] and q["id"] not in squad_ids and q["now_cost"] <= budget
@@ -56,23 +56,6 @@ def analyse(model, squad_cfg, hit_cost=4, locked=(), banned=(), with_scenarios=T
         "advice": _transfer_advice(scenarios, best, ft) if scenarios else "",
         "comp": "ucl",
     }
-
-
-def _best_order(ids, by_id):
-    """Order a squad as XI (best formation by next-matchday xP) then bench."""
-    ps = [by_id[i] for i in ids]
-    by = lambda pos: sorted([p for p in ps if p["pos"] == pos], key=lambda p: -p["xp_next"])
-    xi = by("GKP")[:1] + by("DEF")[:3] + by("MID")[:2] + by("FWD")[:1]
-    rest = sorted(by("DEF")[3:] + by("MID")[2:] + by("FWD")[1:], key=lambda p: -p["xp_next"])
-    caps = {"DEF": 5, "MID": 5, "FWD": 3}
-    for p in rest:
-        if len(xi) >= 11:
-            break
-        if sum(1 for q in xi if q["pos"] == p["pos"]) < caps[p["pos"]]:
-            xi.append(p)
-    bench = [p for p in ps if p not in xi]
-    bench.sort(key=lambda p: (p["pos"] != "GKP", -p["xp_next"]))
-    return [p["id"] for p in xi + bench]
 
 
 def chips(model, squad_cfg):

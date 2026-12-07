@@ -12,7 +12,7 @@ import math
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
-from . import data, espn, fotmob, injury, prices, tracker, workload
+from . import cups, data, fotmob, injury, prices, tracker, workload
 
 POS = {1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}
 DEFCON_THRESHOLD = {"GKP": None, "DEF": 10, "MID": 12, "FWD": 12}
@@ -289,13 +289,14 @@ def build(horizon=6, decay=0.9):
     us_titles = _match_understat_titles(boot["teams"], [t["title"] for t in (us_cur.get("teams") or {}).values()])
     us_match = _match_understat_players(boot, us_cur.get("players", []), us_titles) if us_cur else {}
 
-    # ---- all-competition data: FotMob match logs + ESPN/FotMob fixture calendars
+    # ---- all-competition data: FotMob match logs + cup and European fixtures
     now = datetime.now(timezone.utc)
     fm = fotmob.load(boot)
     kicks = [f["kickoff"] for t in fx.values() for fl in t.values() for f in fl if f.get("kickoff")]
-    espn_sched, espn_err = espn.schedule(boot, now - timedelta(days=21),
-                                         (max(kicks) if kicks else now) + timedelta(days=5))
-    cals = workload.team_calendars(fx, espn_sched, fm["teams"], now)
+    cup_sched, cup_sources = cups.schedule(boot, now - timedelta(days=21), (max(kicks) if kicks else now) + timedelta(days=7))
+    # ties without a confirmed day are shown to users but don't count as short rest
+    cals = workload.team_calendars(fx, {tid: [f for f in fl if not f["tentative"]] for tid, fl in cup_sched.items()},
+                                   fm["teams"], now)
     for tid, by_gw in fx.items():
         for fl in by_gw.values():
             for f in fl:
@@ -525,12 +526,12 @@ def build(horizon=6, decay=0.9):
         "players": players, "gws": gws, "current_gw": current,
         "weights": [round(decay ** i, 4) for i in range(len(gws))],
         "ratings": ratings, "teams": {t["id"]: {"name": t["name"], "short": t["short_name"]} for t in boot["teams"]},
-        "fixtures": fx, "season": season, "understat_matched": len(us_match),
+        "fixtures": fx, "cups": cup_sched, "season": season, "understat_matched": len(us_match),
         "chips": [{"name": c["name"], "start": c["start_event"], "stop": c["stop_event"]} for c in boot["chips"]],
         "sources": {
             "fotmob": {"ok": fm["ok"], "matched": len(fm["players"]), "with_logs": len(raws), "error": fm["error"]},
-            "espn": {"ok": bool(espn_sched), "error": espn_err,
-                     "fixtures": sum(len(v) for v in espn_sched.values())},
+            "cups": {"by_comp": cup_sources, "missing": [c for c, s in cup_sources.items() if not s],
+                     "fixtures": sum(len(v) for v in cup_sched.values())},
             "load_priors": priors,
             "injury_model": {k: inj[k] for k in ("risk_model", "curves", "rating_curves", "curve_samples")} if inj else None,
         },

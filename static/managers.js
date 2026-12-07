@@ -49,6 +49,8 @@ function renderManagers() {
   if (!mgrPick || !rows.some(m => m.team_id === mgrPick)) {
     mgrPick = (rows.find(m => m.new && myTeams.has(m.short)) || rows.find(m => m.new) || rows[0])?.team_id ?? null;
   }
+  const note = $("#mgrAsOf");
+  if (note && mgrData.latest_match) note.textContent = `Line-ups up to ${mgrData.latest_match}. Managers and records: Wikipedia, checked twice a day.`;
   renderMgrDetail();
 }
 

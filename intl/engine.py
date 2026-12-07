@@ -22,6 +22,9 @@ _cache = {}
 
 
 # ------------------------------------------------------------------ the model
+MIN_SQUADS = 30
+
+
 def _followed_teams():
     teams = set()
     for slug in data.COMPETITIONS:
@@ -54,11 +57,14 @@ def build(force=False):
     feats = model.squad_features(sq)
     Z = model._z(feats)
     bt = _load_backtest()
-    if not bt or force or time.time() - bt.get("t", 0) > 7 * 24 * 3600:
+    # never learn the squad weights from a build that has no squads (it would set them to zero)
+    blind = len(feats) < MIN_SQUADS
+    if not bt or (not blind and (force or not bt.get("test_with_squads") or time.time() - bt.get("t", 0) > 7 * 24 * 3600)):
         try:
             bt = model.backtest(res, sq)
             bt["t"] = time.time()
-            _save_backtest(bt)
+            if not blind:
+                _save_backtest(bt)
         except Exception as e:
             print("[intl] backtest failed:", e, flush=True)
             bt = bt or {"params": {"value": 0.1, "form": 0.1, "rho": -0.05}}
@@ -68,7 +74,10 @@ def build(force=False):
     pens = Counter(sh.winner)
     pen_games = Counter(list(sh.home_team) + list(sh.away_team))
     E = {"R": R, "Z": Z, "feats": feats, "adj": adj, "params": P, "backtest": bt, "results": res,
-         "pens": pens, "pen_games": pen_games, "built": time.time(), "squads": sq}
+         "pens": pens, "pen_games": pen_games, "built": time.time(), "squads": sq,
+         # last match any squad player's form covers: shows users when FotMob data has gone stale
+         "squads_to": max((m["date"] for s in sq.values() if s for p in s["players"] for m in p.get("matches", []) if m["date"]),
+                          default=None)}
     _cache["engine"] = (time.time(), E)
     return E
 

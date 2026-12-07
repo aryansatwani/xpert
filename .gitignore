@@ -1,5 +1,6 @@
 # private: accounts, sessions, per-user settings
 users.json
+activity.json
 secret.key
 userdata/
 uefa/

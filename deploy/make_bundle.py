@@ -8,7 +8,7 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # uefa/ holds UEFA login cookies: never shipped automatically. track/ is local history.
 SKIP_DIRS = {"cache", "userdata", "__pycache__", ".git", ".venv", "uefa", "track"}
-SKIP_FILES = {"fpledge.zip", "users.json", "secret.key"}
+SKIP_FILES = {"fpledge.zip", "users.json", "activity.json", "secret.key"}
 
 out = os.path.join(ROOT, "fpledge.zip")
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:

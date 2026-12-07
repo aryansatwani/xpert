@@ -5,17 +5,47 @@ from .optimizer import optimise
 MAX_FT = 5
 
 
-def latest_picks(entry_id, current_gw):
-    for gw in range(current_gw, 0, -1):
+def _last_picks(entry_id, gw):
+    for g in range(gw, 0, -1):
         try:
-            return gw, data.entry_picks(entry_id, gw)
+            return g, data.entry_picks(entry_id, g)
         except Exception:
             continue
     raise ValueError("Could not load picks for this team")
 
 
+def latest_picks(entry_id, current_gw):
+    """The squad this manager takes into the next gameweek: (gameweek it dates from, picks).
+
+    A Free Hit squad only lasts one week. FPL then puts back the squad and bank from before the chip, so those are
+    returned, with "free_hit_gw" set. Points, rank and the active chip still describe the latest gameweek.
+    """
+    gw, latest = _last_picks(entry_id, current_gw)
+    squad_gw, squad = gw, latest
+    while squad.get("active_chip") == "freehit" and squad_gw > 1:
+        squad_gw, squad = _last_picks(entry_id, squad_gw - 1)
+    if squad_gw == gw:
+        return gw, latest
+    before = squad["entry_history"]
+    return squad_gw, {**latest, "picks": squad["picks"], "free_hit_gw": gw,
+                      "entry_history": {**latest["entry_history"], "bank": before["bank"], "value": before["value"]}}
+
+
+def best_order(ids, by_id):
+    """Order a squad as XI (best formation by next-gameweek xP) then bench."""
+    ps = [by_id[i] for i in ids]
+    by = lambda pos: sorted([p for p in ps if p["pos"] == pos], key=lambda p: -p["xp_next"])
+    xi = by("GKP")[:1] + by("DEF")[:3] + by("MID")[:2] + by("FWD")[:1]
+    rest = sorted(by("DEF")[3:] + by("MID")[2:] + by("FWD")[1:], key=lambda p: -p["xp_next"])
+    for p in rest[:4]:  # squads hold at most 5 DEF, 5 MID and 3 FWD, so any four are a legal formation
+        xi.append(p)
+    bench = [p for p in ps if p not in xi]
+    bench.sort(key=lambda p: (p["pos"] != "GKP", -p["xp_next"]))
+    return [p["id"] for p in xi + bench]
+
+
 def free_transfers(history, next_gw):
-    """Free transfers available for next_gw (rolls up to MAX_FT; WC/FH weeks don't consume)."""
+    """Free transfers available for next_gw (rolls up to MAX_FT; a WC/FH week keeps the saved ones but adds none)."""
     chips = {c["event"]: c["name"] for c in history.get("chips", [])}
     rows = {r["event"]: r for r in history.get("current", [])}
     if not rows:
@@ -24,15 +54,18 @@ def free_transfers(history, next_gw):
     ft = 1
     for gw in range(start + 1, next_gw):
         r = rows.get(gw)
-        if r and chips.get(gw) not in ("wildcard", "freehit"):
+        if chips.get(gw) in ("wildcard", "freehit"):
+            continue
+        if r:
             ft = max(ft - r["event_transfers"], 0)
         ft = min(ft + 1, MAX_FT)
     return ft
 
 
-def selling_prices(entry_id, squad_ids, by_id, started_event):
-    """FPL sells at purchase price + half the rise (rounded down); full drop on falls."""
-    transfers = data.entry_transfers(entry_id)
+def selling_prices(entry_id, squad_ids, by_id, started_event, free_hit_gws=()):
+    """FPL sells at purchase price + half the rise (rounded down); full drop on falls. Free Hit moves are undone
+    after their week, so they never set a purchase price."""
+    transfers = [t for t in data.entry_transfers(entry_id) if t["event"] not in free_hit_gws]
     purchase = {}
     for t in sorted(transfers, key=lambda t: t["time"]):
         purchase[t["element_in"]] = t["element_in_cost"]
@@ -114,23 +147,28 @@ def analyse(entry_id, model, ft_override=None, hit_cost=4, locked=(), banned=(),
     gw, picks = latest_picks(entry_id, model["current_gw"] or 1)
     squad_ids = [pk["element"] for pk in picks["picks"]]
     bank = picks["entry_history"]["bank"]
-    sell = selling_prices(entry_id, squad_ids, by_id, info.get("started_event", 1))
+    sell = selling_prices(entry_id, squad_ids, by_id, info.get("started_event", 1),
+                          {c["event"] for c in hist.get("chips", []) if c["name"] == "freehit"})
     next_gw = model["gws"][0] if model["gws"] else gw + 1
     ft = ft_override if ft_override is not None else free_transfers(hist, next_gw)
     team_counts = {}
     for i in squad_ids:
         team_counts[by_id[i]["team"]] = team_counts.get(by_id[i]["team"], 0) + 1
 
+    # line-up for the coming gameweek: best legal formation by xP, armband on the top two (not last week's choices)
+    order = best_order(squad_ids, by_id)
+    slot = {pid: k for k, pid in enumerate(order, start=1)}
+    armband = sorted(order[:11], key=lambda i: -by_id[i]["xp_next"])
     squad = []
-    for pk in picks["picks"]:
+    for pk in sorted(picks["picks"], key=lambda pk: slot[pk["element"]]):
         p = by_id[pk["element"]]
         budget = sell[p["id"]] + bank
         alts = [q for q in players if q["pos"] == p["pos"] and q["id"] not in squad_ids
                 and q["now_cost"] <= budget and q["status"] != "u"
                 and (team_counts.get(q["team"], 0) < 3 or q["team"] == p["team"])]
         best = max(alts, key=lambda q: sum(x * w for x, w in zip(q["xp"], weights)), default=None)
-        squad.append({**p, "slot": pk["position"], "multiplier": pk["multiplier"],
-                      "is_captain": pk["is_captain"], "is_vice": pk["is_vice_captain"],
+        squad.append({**p, "slot": slot[p["id"]], "last_slot": pk["position"], "was_captain": pk["is_captain"],
+                      "is_captain": p["id"] == armband[0], "is_vice": p["id"] == armband[1],
                       "sell_price": sell[p["id"]] / 10, **_verdict(p, best, bank, sell, weights)})
 
     scenarios = []
@@ -157,7 +195,7 @@ def analyse(entry_id, model, ft_override=None, hit_cost=4, locked=(), banned=(),
                   "leagues": [{"id": l["id"], "name": l["name"], "rank": l.get("entry_rank")}
                               for l in info.get("leagues", {}).get("classic", []) if l.get("league_type") == "x"],
                   "chips_used": [{"name": c["name"], "event": c["event"]} for c in hist.get("chips", [])]},
-        "picks_gw": gw, "bank": bank / 10, "free_transfers": ft,
+        "picks_gw": gw, "free_hit_gw": picks.get("free_hit_gw"), "bank": bank / 10, "free_transfers": ft,
         "squad_value": round((sum(sell.values()) + bank) / 10, 1),
         "squad": squad, "scenarios": scenarios, "best": best, "advice": advice,
     }

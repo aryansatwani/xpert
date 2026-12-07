@@ -60,6 +60,13 @@ def players(md):
     return _get(f"players/players_{COMP_ID}_en_{md}.json", f"players_{md}", ttl)["playerList"]
 
 
+def final_points(md):
+    """{player id: points} for a finished matchday. curGDPts is that matchday's score in its own feed; totPts is always
+    today's season total whichever feed it is read from. Own cache key, so a copy saved mid-matchday is never used."""
+    rows = _get(f"players/players_{COMP_ID}_en_{md}.json", f"players_final_{md}", 30 * 24 * HOUR)["playerList"]
+    return {int(p["id"]): int(float(p.get("curGDPts") or 0)) for p in rows}
+
+
 def parse_time(s):
     """UEFA feed dates: '10/13/26 06:45:00 PM' or '10/14/2026 21:00:00' (treated as UTC)."""
     for fmt in ("%m/%d/%y %I:%M:%S %p", "%m/%d/%Y %H:%M:%S", "%m/%d/%Y %I:%M:%S %p", "%m/%d/%y %H:%M:%S"):

@@ -8,11 +8,12 @@ import math
 import os
 import threading
 import time
-from datetime import timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 
 from flask import Flask, g, jsonify, redirect, request, send_from_directory, session
 
-from fpl import auth, chips, data, elite, history, live, managers, model, news, predict, proven, recap, rivals, similar, team, tracker
+from fpl import activity, auth, chips, data, elite, history, live, managers, model, news, predict, proven, recap, rivals, similar, team, tracker
 from fpl import optimizer as optimiser
 from ucl import account as ucl_account
 from ucl import data as ucl_data
@@ -109,7 +110,9 @@ def current_user():
 def require_login():
     if request.path in PUBLIC:
         return None
-    if current_user():
+    email = current_user()
+    if email:
+        activity.seen(email)
         return None
     if request.path.startswith("/api/"):
         return jsonify({"error": "Please sign in."}), 401
@@ -132,6 +135,7 @@ def auth_login():
     user, err = auth.login(b.get("email"), b.get("password"), request.remote_addr or "")
     if err:
         return jsonify({"error": err}), 400
+    activity.signed_in(user["email"], "signed in")
     session.permanent = True
     session["email"], session["username"] = user["email"], user["username"]
     return jsonify({"ok": True, **user})
@@ -143,6 +147,7 @@ def auth_register():
     user, err = auth.register(b.get("email"), b.get("username"), b.get("password"), request.remote_addr or "")
     if err:
         return jsonify({"error": err}), 400
+    activity.signed_in(user["email"], "created account")
     session.permanent = True
     session["email"], session["username"] = user["email"], user["username"]
     return jsonify({"ok": True, **user})
@@ -168,6 +173,7 @@ def auth_reset():
     user, err = auth.finish_reset(b.get("token"), b.get("password"))
     if err:
         return jsonify({"error": err}), 400
+    activity.signed_in(user["email"], "reset password")
     session.permanent = True
     session["email"], session["username"] = user["email"], user["username"]
     return jsonify({"ok": True, **user})
@@ -181,7 +187,63 @@ def auth_logout():
 
 @app.get("/api/auth/me")
 def auth_me():
-    return jsonify({"email": current_user(), "username": session.get("username")})
+    return jsonify({"email": current_user(), "username": session.get("username"), "admin": auth.is_admin(current_user())})
+
+
+def _fpl_score(entry_id):
+    """Official score of one FPL team, for the Users tab."""
+    try:
+        info, hist = data.entry(int(entry_id)), data.entry_history(int(entry_id))
+        chip = {c["event"]: c["name"] for c in hist.get("chips", [])}
+        return {"id": int(entry_id), "name": info.get("name"), "total": info.get("summary_overall_points"),
+                "manager": f'{info.get("player_first_name", "")} {info.get("player_last_name", "")}'.strip(),
+                "rank": info.get("summary_overall_rank"),
+                # net of hits, so the weeks add up to the total
+                "weeks": [{"gw": r["event"], "points": r["points"] - r["event_transfers_cost"], "chip": chip.get(r["event"])}
+                          for r in hist.get("current", [])]}
+    except Exception as e:
+        return {"id": entry_id, "error": f"FPL didn't return this team ({type(e).__name__})", "weeks": []}
+
+
+@app.get("/api/admin/users")
+def admin_users():
+    """Every account: when it was last used, its teams and their scores, plus the activity log. Admin only."""
+    if not auth.is_admin(current_user()):
+        return jsonify({"error": "Only the admin can see this."}), 403
+    act, accounts = activity.snapshot(), auth.accounts()
+    try:
+        f1_last = len(f1_data.results(f1_model.SEASON))
+    except Exception:
+        f1_last = 0
+    users, wanted = [], set()
+    for email in sorted(auth.allowed_emails() | set(accounts)):
+        acc, a, cfg = accounts.get(email), act["users"].get(email, {}), auth.load_config(email)
+        saved = str(cfg.get("teamId") or "").strip()
+        saved = saved if saved.isdigit() else None
+        team_ids = list(dict.fromkeys(([saved] if saved else []) + list(a.get("teams", {}))))
+        wanted.update(team_ids)
+        other = []
+        if len((cfg.get("ucl") or {}).get("squad") or []) == 15:
+            other.append({"game": "UCL", "weeks": [{"gw": r["gw"], "points": r["xi_points"]}
+                                                   for r in tracker.summary("ucl", email)["mine"]]})
+        if (cfg.get("f1") or {}).get("squad"):
+            try:
+                weeks = f1_track.user_scores(email, f1_last)
+            except Exception:
+                weeks = []
+            other.append({"game": "F1", "weeks": weeks})
+        # before logging existed, the last settings save is the best evidence of use
+        path = auth.config_path(email)
+        users.append({"email": email, "username": acc["username"] if acc else None, "created": acc["created"] if acc else None,
+                      "last_seen": a.get("last_seen") or (os.path.getmtime(path) if os.path.exists(path) else None),
+                      "visits": a.get("visits", 0), "signins": a.get("signins", 0),
+                      "team_ids": team_ids, "saved_team": saved, "other": other})
+    with ThreadPoolExecutor(6) as ex:
+        scores = dict(zip(wanted, ex.map(_fpl_score, wanted)))
+    for u in users:
+        u["fpl"] = [{**scores[i], "saved": i == u["saved_team"]} for i in u.pop("team_ids")]
+    users.sort(key=lambda u: -(u["last_seen"] or 0))
+    return jsonify({"users": users, "log": act["log"][::-1], "since": act["since"]})
 
 
 def params():
@@ -238,6 +300,35 @@ def fixtures():
     return jsonify({"gws": m["gws"], "teams": rows})
 
 
+@app.get("/api/cups")
+def cup_fixtures():
+    """Per club and gameweek: the league match, then the cup/European games before the next gameweek starts."""
+    m = get_model(*params())
+    ev = {e["id"]: e["deadline_time_epoch"] for e in data.bootstrap()["events"]}
+    now, rows = time.time(), []
+    for tid, t in m["teams"].items():
+        weeks = []
+        for k, gw in enumerate(m["gws"]):
+            lo = now if k == 0 else ev[gw]  # the first column also holds games still to come before its deadline
+            hi = ev.get(gw + 1, ev[gw] + 7 * 86400)
+            pl = [f for f in m["fixtures"][tid][gw] if f.get("kickoff")]
+            extra = []
+            for f in m["cups"].get(tid, []):
+                ts = f["date"].timestamp()
+                if not lo <= ts < hi:
+                    continue
+                # nearest league match either side, to flag short rest
+                gaps = [abs((x["kickoff"] - f["date"]).total_seconds()) / 86400 for g in m["gws"] for x in m["fixtures"][tid][g]
+                        if x.get("kickoff")]
+                extra.append({"ts": ts, "comp": f["comp"], "opp": f["opp"], "home": f["home"], "tentative": f["tentative"],
+                              "gap": round(min(gaps), 1) if gaps and not f["tentative"] else None})
+            weeks.append({"pl": [{"ts": f["kickoff"].timestamp(), "opp": m["teams"][f["opp"]]["short"], "home": f["home"],
+                                  "fdr": f["fdr_att"], "congested": f["ctx"]["congested"]} for f in pl], "extra": extra})
+        rows.append({"id": tid, "team": t["short"], "name": t["name"], "weeks": weeks,
+                     "total": sum(len(w["extra"]) for w in weeks)})
+    return jsonify({"gws": m["gws"], "teams": rows, "sources": m["sources"]["cups"]})
+
+
 @app.get("/api/team/<int:entry_id>")
 def my_team(entry_id):
     m = get_model(*params())
@@ -253,6 +344,7 @@ def my_team(entry_id):
         res["top_eo"] = getattr(g, "top_eo", None)
     except Exception as e:
         return jsonify({"error": f"Could not load team {entry_id}: {e}"}), 400
+    activity.team(current_user(), entry_id, res["entry"]["name"])
     _save_user_rec("fpl", m, res)
     return jsonify(res)
 
@@ -687,19 +779,31 @@ def ucl_managers():
     m = get_ucl_model(*_ucl_params())
 
     def build():
-        from fpl import fotmob as fm_mod
-        teams = {tid: fm_mod.team(fid) for tid, fid in m["u2f"].items()}
+        from fpl import wiki
+        from fpl.names import TEAM_ALIASES
+        y = m["season"]
+        names = {t["id"]: [t["offName"], t["webName"], *TEAM_ALIASES.get(t["webName"], [])] for t in ucl_data.teams()}
+        clubs = wiki.season_clubs(f"{y}–{(y + 1) % 100:02d} UEFA Champions League league phase", names)
         meta = {tid: {"name": t["name"], "short_name": t["short"]} for tid, t in m["teams"].items()}
         current = {}
         for p in m["players"]:
             current.setdefault(p["team"], []).append({"id": p["id"], "web_name": p["name"], "element_type": p["pos_id"],
                                                       "total_points": p["total_points"], "now_cost": p["now_cost"]})
-        return managers.build(data.bootstrap(), ctx={"teams": teams, "meta": meta, "current": current,
-                                                     "positions": m["fm_positions"]})
+        return managers.build(data.bootstrap(), ctx={"clubs": clubs, "meta": meta, "current": current})
     try:
         return jsonify(_cached("ucl_managers", 6 * 3600, build))
     except Exception as e:
         return jsonify({"error": f"Manager profiles failed: {e}"}), 400
+
+
+@app.get("/api/ucl/predictions")
+def ucl_predictions():
+    from ucl import predict as ucl_predict
+    try:
+        m = get_ucl_model(*_ucl_params())
+        return jsonify({**_cached(f"ucl_pred_{id(m)}", 10 * 60, lambda: ucl_predict.build(m)), "record": ucl_predict.record()})
+    except Exception as e:
+        return jsonify({"error": f"UCL predictions failed: {e}"}), 400
 
 
 @app.get("/api/ucl/leagues")
@@ -751,22 +855,39 @@ def ucl_live():
 
 
 def _ucl_actuals(md):
-    """Points scored in matchday `md` = cumulative points in the md+1 feed minus the md feed."""
-    a = {p["id"]: p for p in ucl_data.players(md)}
-    b = {p["id"]: p for p in ucl_data.players(md + 1)}
-    f = lambda p, k: float(p.get(k) or 0)
-    return {str(int(pid)): {"points": int(f(pb, "totPts") - f(a.get(pid, {}), "totPts")),
-                            "minutes": int(f(pb, "minsPlyd") - f(a.get(pid, {}), "minsPlyd"))} for pid, pb in b.items()}
+    """Points per player for a finished matchday. UEFA gives no per-matchday minutes; appearing always earns a point,
+    so a non-zero score marks who played (all that evaluate() needs)."""
+    return {str(pid): {"points": pts, "minutes": 90 if pts else 0} for pid, pts in ucl_data.final_points(md).items()}
 
 
 def ucl_track_job():
-    get_ucl_model(6, 0.9)
+    from ucl import model as ucl_model_mod, predict as ucl_predict, ratings as ucl_ratings
+    for md in ucl_predict.evaluate():
+        print(f"[track] scored UCL match predictions MD{md}", flush=True)
+    # re-tune team strength by cross-validation once new matches have finished (no-op otherwise)
+    try:
+        fx = ucl_data.fixtures()
+        games = ucl_ratings.finished(fx)
+        st = ucl_ratings.load()
+        if games and (not st["history"] or st["history"][-1]["matches"] != len(games)):
+            teams = ucl_data.teams()
+            dom = ucl_model_mod.domestic_form(teams, datetime.now(timezone.utc))
+            st = ucl_ratings.tune(teams, dom, games)
+            h = st["history"][-1]
+            print(f"[track] UCL strength re-tuned on {h['matches']} matches: log-loss {h['logloss']} "
+                  f"(pots only {h['pots_only']}, kept previous: {h['kept']})", flush=True)
+            _cache.pop(("ucl", 6, 0.9), None)
+    except Exception as e:
+        print("[track] UCL re-tune failed:", repr(e), flush=True)
     cur = ucl_data.constraints()["matchdayId"]
-    done = {e["gw"] for e in tracker.summary("ucl")["evaluated"]}
+    # matchdays scored before Dec 2026 were all saved as 0 points: score those again
+    done = {e["gw"] for e in tracker.summary("ucl")["evaluated"] if e["actual_total"]}
     for md in tracker.summary("ucl")["snapshots"]:
         if md < cur and md not in done:
             tracker.evaluate("ucl", md, _ucl_actuals(md))
             print(f"[track] evaluated UCL MD{md}", flush=True)
+            _cache.pop(("ucl", 6, 0.9), None)  # rebuild with the new calibration
+    get_ucl_model(6, 0.9)
 
 
 @app.get("/api/track")
@@ -796,6 +917,11 @@ def track_job():
             if "ucl_track_job" in globals():
                 ucl_track_job()
             _predictions()  # saves this round's match predictions before kickoff
+            try:  # same for the Champions League
+                from ucl import predict as ucl_predict
+                ucl_predict.build(get_ucl_model(6, 0.9))
+            except Exception as e:
+                print("[track] UCL predictions not saved:", repr(e), flush=True)
             _proven()       # keeps the proven-managers screen warm
             for gw in predict.evaluate(data.fixtures()):
                 print(f"[track] scored match predictions GW{gw}", flush=True)
@@ -1139,7 +1265,8 @@ def intl_overview():
         return _intl_wait()
     try:
         return jsonify({"ready": True, "competitions": engine.competitions(E), "built": E["built"],
-                        "params": E["params"], "data_to": str(E["results"].date.max().date())})
+                        "params": E["params"], "data_to": str(E["results"].date.max().date()),
+                        "squads": len(E["feats"]), "squads_to": E["squads_to"]})
     except Exception as e:
         return jsonify({"error": f"Simulation failed: {e}"}), 500
 

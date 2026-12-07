@@ -71,9 +71,16 @@ function inMatches(ms, limit = 60) {
         <td>${m.state === "post" ? `<b>${m.hs}-${m.as}</b>` : m.postponed ? '<span class="muted">postponed</span>' : ""}</td></tr>`; }).join("")}
     </tbody></table></div></details>`;
 }
+/* squads and form come from FotMob, which can be unavailable: say how old they are */
+function inSquadNote() {
+  const o = IN.ov || {};
+  if (!o.squads) return "<b>Squad values and player form are unavailable right now, so these odds use match results only.</b>";
+  const old = o.squads_to && (Date.now() - new Date(o.squads_to)) / 864e5 > 10;
+  return `Squad values and player form to ${esc(o.squads_to || "–")}${old ? " (the source is unavailable, so later games and call-ups aren't included)" : ""}.`;
+}
 function inRenderTournaments() {
   const comps = (IN.ov?.competitions || []).filter(c => c.kind === "tournament");
-  const head = `<div class="banner"><b>Upcoming international tournaments, simulated 10,000 times.</b> <b>Click a team</b> to see why it's rated where it is. Built on the SJC Consultancy model: a weighted Poisson regression of every international since 2018 (World Cup matches count most, friendlies least, recent games more), plus each squad's market value and its players' recent form for club and country. Results to ${esc(IN.ov?.data_to || "")}.</div>`;
+  const head = `<div class="banner"><b>Upcoming international tournaments, simulated 10,000 times.</b> <b>Click a team</b> to see why it's rated where it is. Built on the SJC Consultancy model: a weighted Poisson regression of every international since 2018 (World Cup matches count most, friendlies least, recent games more), plus each squad's market value and its players' recent form for club and country. Results to ${esc(IN.ov?.data_to || "")}. ${inSquadNote()}</div>`;
   if (!comps.length) { $("#in-tournaments").innerHTML = head + `<div class="empty"><h2>No international tournament is scheduled on ESPN right now</h2><p>Qualifiers and leagues are under <b>Groups &amp; qualifiers</b>.</p></div>`; return; }
   $("#in-tournaments").innerHTML = head + comps.map(c => `
     <div class="card"><div class="card-h"><h3>${inFlag(c.logo, "in-logo")}${esc(c.name)}</h3><span class="muted">${esc(c.format_note)}${c.host ? " · hosts " + esc(c.host) + " (home advantage)" : ""} · ${c.sims.toLocaleString()} simulations</span></div>

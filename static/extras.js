@@ -277,7 +277,7 @@ function renderCaptains() {
   if (!box) { box = document.createElement("div"); box.id = "capCard"; box.className = "card"; $("#teamBody").insertBefore(box, $("#teamBody").children[1]); }
   const eo10 = eliteData?.top10k?.eo_map || {};
   const opts = [...t.squad].filter(p => p.slot <= 11).sort((a, b) => b.xp_next - a.xp_next).slice(0, 5);
-  box.innerHTML = `<div class="card-h"><h3>Captain picks · GW${state.gws[0]}</h3><span class="muted">For your current squad. Use the Planner to try your own transfers and see captaincy change.</span></div>
+  box.innerHTML = `<div class="card-h"><h3>Captain picks · GW${state.gws[0]}</h3><span class="muted">Highest xP in the line-up below. Use the Planner to try your own transfers and see captaincy change.</span></div>
     <table class="tbl mini"><thead><tr><th>#</th><th>Player</th><th>Fixture</th><th class="num">xP</th><th class="num">Start %</th><th class="num">League EO</th><th class="num">Top-10k EO</th><th>Note</th></tr></thead><tbody>
     ${opts.map((p, k) => `<tr class="${k === 0 ? "me" : ""}"><td>${k + 1}</td><td class="pname">${esc(p.name)} <span class="muted">${esc(p.team_short)}</span></td>
       <td>${gwFixtures(p, 0, "att")}</td><td class="num"><b>${f2(p.xp_next)}</b></td><td class="num">${Math.round((p.p_start ?? 0) * 100)}%</td>

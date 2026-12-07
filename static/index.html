@@ -80,6 +80,7 @@
     <button data-tab="track">Track record</button>
     <button data-tab="fixtures">Fixtures</button>
     <button data-tab="league">Mini-League</button>
+    <button data-tab="users" id="usersTab" hidden>Users</button>
   </nav>
   <form id="f1Controls" class="controls only-f1 wrap" style="padding-bottom:10px" onsubmit="return false">
     <label>Plan ahead
@@ -134,10 +135,12 @@
       <p>Find it on the FPL site: <b>Points</b> tab → the number in the URL <code>/entry/<b>1234567</b>/event/…</code></p>
     </div>
     <div id="teamBody" hidden>
+      <div id="fhNote" class="banner" hidden></div>
       <div id="teamTiles" class="tiles"></div>
       <div class="grid-2">
         <div class="card">
-          <div class="card-h"><h3>Squad &amp; verdicts</h3><span class="muted" id="pickNote"></span></div>
+          <div class="card-h"><h3 id="pitchTitle">Best line-up</h3><span class="muted" id="pickNote"></span></div>
+          <p class="muted" id="lineupNote" style="margin:0 0 10px"></p>
           <div id="pitch" class="pitch"></div>
         </div>
         <div class="card">
@@ -266,7 +269,7 @@
       <select id="mTeam"><option value="">All clubs</option></select>
       <label><input type="checkbox" id="mNew"> New managers only (&lt; 6 months)</label>
       <label><input type="checkbox" id="mMine"> Clubs in my squad</label>
-      <span class="muted">Built from each manager's last ~60 league matches (top-5 European leagues, via Understat lineups) + actual FPL points from past PL seasons. First load takes ~1 minute.</span>
+      <span class="muted">Built from each manager's last ~60 league matches (top-5 European leagues, via Understat lineups) + actual FPL points from past PL seasons. First load takes ~1 minute. <span id="mgrAsOf"></span></span>
     </div>
     <div class="card">
       <div class="card-h"><h3>Every manager at a glance</h3><span class="muted">Click a row for the full profile. "Standout roles" = positions that produce far more goals + assists per 90 than the league norm under this manager.</span></div>
@@ -276,7 +279,7 @@
   </section>
 
   <section id="tab-fixtures" class="tab" hidden>
-    <div class="seg fpl-only" id="fixturesSeg"><button type="button" data-view="fdr" class="on">Fixture difficulty</button><button type="button" data-view="pred">Match predictions</button></div>
+    <div class="seg fpl-ucl" id="fixturesSeg"><button type="button" data-view="fdr" class="on">Fixture difficulty</button><button type="button" data-view="cups" class="fpl-only">Cups &amp; Europe</button><button type="button" data-view="pred">Match predictions</button></div>
     <div id="fixturesFdr">
     <div class="filters card">
       <select id="fxMode">
@@ -300,8 +303,11 @@
     </div>
     <div class="card"><div class="scroll"><table id="fixturesTable" class="tbl ticker"></table></div></div>
     </div>
+    <div id="cupsBody" hidden></div>
     <div id="predBody" hidden></div>
   </section>
+
+  <section id="tab-users" class="tab" hidden><div id="usersBody"></div></section>
 
   <section id="tab-league" class="tab" hidden>
     <div class="filters card">
@@ -375,7 +381,7 @@
   Predictions are model estimates that update every over, not guarantees. For interest, not betting advice.
 </footer>
 <footer class="wrap foot muted not-f1">
-  Data: official FPL API, Understat, FotMob (all competitions) &amp; ESPN (cup/European fixtures). <span id="sources"></span><br>
+  Data: official FPL API, Understat, FotMob (all competitions), UEFA (European fixtures) &amp; Wikipedia (FA Cup, EFL Cup). <span id="sources"></span><br>
   Expected points are model estimates, not guarantees. ⚡ = fixture straight after a midweek/international game.
 </footer>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
@@ -391,6 +397,8 @@
 <script src="/static/planner.js"></script>
 <script src="/static/extras.js"></script>
 <script src="/static/ucl.js"></script>
+<script src="/static/users.js"></script>
+<script src="/static/cups.js"></script>
 <script src="/static/f1.js"></script>
 <script src="/static/cricket.js"></script>
 <script src="/static/intl.js"></script>

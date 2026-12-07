@@ -41,6 +41,17 @@ def allowed_emails():
     return {e.strip().lower() for e in lst if e.strip()}
 
 
+def is_admin(email):
+    """Who can open the Users tab: the owner, plus anyone in ADMIN_EMAILS (comma-separated)."""
+    admins = {OWNER} | {e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", "").split(",") if e.strip()}
+    return (email or "").lower() in admins
+
+
+def accounts():
+    """{email: {"username", "created"}} for every registered account (never the password hash)."""
+    return {e: {"username": u["username"], "created": u.get("created")} for e, u in _load().items()}
+
+
 def _load():
     if not os.path.exists(USERS_FILE):
         return {}

@@ -65,7 +65,9 @@ function applyComp(comp) {
   const eliteBtn = $('.tabs button[data-tab="elite"]');
   if (eliteBtn) eliteBtn.textContent = comp === "ucl" ? "Top 1k" : "Top 10k";
   $$(".fpl-only").forEach(el => (el.hidden = comp !== "fpl"));
-  if (comp !== "fpl") { showSubView("players", "rank"); showSubView("league", "outlook"); showSubView("fixtures", "fdr"); }
+  $$(".fpl-ucl").forEach(el => (el.hidden = comp !== "fpl" && comp !== "ucl"));
+  if (typeof predData !== "undefined") predData = null;
+  if (comp !== "fpl") { showSubView("players", "rank"); showSubView("league", "outlook"); if (comp !== "ucl" || UI.state["view:fixtures"] === "cups") showSubView("fixtures", "fdr"); }
   ["prices"].forEach(t => { const b = $(`.tabs button[data-tab="${t}"]`); if (b) b.hidden = comp === "ucl"; });
 }
 $$(".comp-switch button").forEach(b => b.addEventListener("click", () => {
@@ -132,7 +134,7 @@ function compPath(path) {
   if (state.comp !== "ucl") return path;
   const map = [[/^\/api\/players/, "/api/ucl/players"], [/^\/api\/fixtures/, "/api/ucl/fixtures"],
     [/^\/api\/team\/\d*/, "/api/ucl/team"], [/^\/api\/chips\/\d*/, "/api/ucl/chips"], [/^\/api\/bestxi/, "/api/ucl/bestxi"],
-    [/^\/api\/news/, "/api/ucl/news"], [/^\/api\/insights/, "/api/ucl/insights"], [/^\/api\/live/, "/api/ucl/live"], [/^\/api\/managers/, "/api/ucl/managers"], [/^\/api\/league\//, "/api/ucl/league/"], [/^\/api\/elite/, "/api/ucl/elite"]];
+    [/^\/api\/news/, "/api/ucl/news"], [/^\/api\/insights/, "/api/ucl/insights"], [/^\/api\/live/, "/api/ucl/live"], [/^\/api\/managers/, "/api/ucl/managers"], [/^\/api\/league\//, "/api/ucl/league/"], [/^\/api\/elite/, "/api/ucl/elite"], [/^\/api\/predictions/, "/api/ucl/predictions"]];
   for (const [re, to] of map) if (re.test(path)) return path.replace(re, to);
   return path;
 }
@@ -153,13 +155,14 @@ const q = () => `horizon=${$("#horizon").value}`;
 
 /* ---------------- sub-views: Players (rankings | similar), Mini-League (this week | GW recap) */
 const SUBVIEWS = { players: { rank: "#playersRank", similar: "#similarBody" }, league: { outlook: "#leagueOutlook", recap: "#recapBody" },
-  fixtures: { fdr: "#fixturesFdr", pred: "#predBody" } };
+  fixtures: { fdr: "#fixturesFdr", cups: "#cupsBody", pred: "#predBody" } };
 function showSubView(group, view) {
   const map = SUBVIEWS[group];
   Object.entries(map).forEach(([v, sel]) => { const el = $(sel); if (el) el.hidden = v !== view; });
   $$(`#${group}Seg button`).forEach(b => b.classList.toggle("on", b.dataset.view === view));
   if (group === "players" && view === "similar" && typeof openSimilar === "function") openSimilar();
   if (group === "league" && view === "recap" && typeof loadRecap === "function" && !recapData) loadRecap();
+  if (group === "fixtures" && view === "cups" && typeof loadCups === "function") loadCups();
   if (group === "fixtures" && view === "pred" && typeof loadPredictions === "function" && !predData) loadPredictions();
 }
 ["players", "league", "fixtures"].forEach(group => $(`#${group}Seg`)?.addEventListener("click", e => {
@@ -213,7 +216,7 @@ async function loadPlayers() {
   const s = j.sources || {};
   $("#sources").textContent = state.comp === "ucl"
     ? `· UEFA: ${s.uefa?.players ?? 0} players · FotMob: ${s.fotmob?.ok ? s.fotmob.matched + " players matched" : "unavailable"}`
-    : `· FotMob: ${s.fotmob?.ok ? s.fotmob.matched + " players matched" : "unavailable"} · ESPN: ${s.espn?.ok ? s.espn.fixtures + " cup/European fixtures" : "unavailable"}`;
+    : `· FotMob: ${s.fotmob?.ok ? s.fotmob.matched + " players matched" : "unavailable"} · Cups & Europe: ${s.cups ? s.cups.fixtures + " fixtures (UEFA, Wikipedia)" + (s.cups.missing.length ? ", missing " + s.cups.missing.join(", ") : "") : "unavailable"}`;
   const sel = $("#fTeam");
   sel.innerHTML = '<option value="">All teams</option>' +
     Object.values(j.teams).sort((a, b) => a.name.localeCompare(b.name)).map(t => `<option>${esc(t.short)}</option>`).join("");
@@ -372,9 +375,12 @@ function renderTeam() {
     ["Sell flags", sells, sells ? "accent" : ""],
   ].map(([k, v, c]) => `<div class="tile ${c || ""}"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
   $("#pickNote").textContent = `Squad as of GW${t.picks_gw} deadline`;
+  $("#fhNote").hidden = !t.free_hit_gw;
+  if (t.free_hit_gw) $("#fhNote").innerHTML = `<b>Your Free Hit is over.</b> The GW${t.free_hit_gw} team was for that week only. FPL has put back your GW${t.picks_gw} squad and bank, so everything here uses that squad. Nothing to undo: just plan your GW${state.gws[0]} transfers from it.`;
   const xi = t.squad.filter(p => p.slot <= 11), bench = t.squad.filter(p => p.slot > 11).sort((a, b) => a.slot - b.slot);
   const cap = t.squad.find(p => p.is_captain)?.id, vice = t.squad.find(p => p.is_vice)?.id;
   $("#pitch").innerHTML = pitch(xi, bench, { captain: cap, vice });
+  renderLineupNote(t, xi, bench, cap, vice);
   if (!state.selected || !t.squad.some(p => p.id === state.selected)) state.selected = null;
   renderDetail();
 
@@ -388,6 +394,25 @@ function renderTeam() {
       <td class="num ${p.g_minus_xg < -0.9 ? "posv" : p.g_minus_xg > 1.5 ? "neg" : ""}">${f2(p.g_minus_xg)}</td>
       ${p.xp.map((x, i) => `<td><b>${f1(x)}</b> ${gwFixtures(p, i, p.pos === "GKP" || p.pos === "DEF" ? "def" : "att")}</td>`).join("")}
       <td class="num"><b>${f1(p.xp_total)}</b></td></tr>`).join("") + "</tbody>";
+}
+
+/* The pitch is the highest-xP line-up for the coming gameweek; say what that changes from the one last set on FPL */
+function renderLineupNote(t, xi, bench, cap, vice) {
+  const name = id => `<b>${esc(t.squad.find(p => p.id === id)?.name ?? "–")}</b>`;
+  const n = pos => xi.filter(p => p.pos === pos).length;
+  const unit = state.comp === "ucl" ? "MD" : "GW";
+  $("#pitchTitle").textContent = `Best line-up · ${unit}${state.gws[0]} · ${n("DEF")}-${n("MID")}-${n("FWD")}`;
+  const total = xi.reduce((s, p) => s + p.xp_next, 0) + (t.squad.find(p => p.id === cap)?.xp_next ?? 0);
+  let html = `Highest xP from the squad you own: ${f1(total)} xP with captain ${name(cap)}${vice ? `, vice ${name(vice)}` : ""}.`;
+  if (xi[0]?.last_slot) {  // FPL only: UEFA doesn't show the line-up you set
+    const start = xi.filter(p => p.last_slot > 11), drop = bench.filter(p => p.last_slot <= 11);
+    const was = t.squad.find(p => p.was_captain)?.id;
+    const ch = [];
+    if (start.length) ch.push(`start ${start.map(p => name(p.id)).join(", ")}`, `bench ${drop.map(p => name(p.id)).join(", ")}`);
+    if (was && was !== cap) ch.push(`move the armband from ${name(was)} to ${name(cap)}`);
+    html += ch.length ? ` Change from your GW${t.picks_gw} line-up: ${ch.join("; ")}.` : ` Same as your GW${t.picks_gw} line-up.`;
+  }
+  $("#lineupNote").innerHTML = html + " The Transfers tab shows the line-up after the recommended moves.";
 }
 
 function renderDetail() {
@@ -921,11 +946,12 @@ async function run() {
       run.restored = true;
       $(`.tabs button[data-tab="${UI.state.tab}"]`)?.click();
     }
+    if (state.comp === "ucl" && UI.state["view:fixtures"] === "pred") showSubView("fixtures", "pred");
     if (state.comp === "fpl" && !run.subRestored) {
       run.subRestored = true;
       if (UI.state["view:players"] === "similar") showSubView("players", "similar");
       if (UI.state["view:league"] === "recap" && state.league) showSubView("league", "recap");
-      if (UI.state["view:fixtures"] === "pred") showSubView("fixtures", "pred");
+      if (["pred", "cups"].includes(UI.state["view:fixtures"])) showSubView("fixtures", UI.state["view:fixtures"]);
     }
     if (!$("#tab-insights").hidden && typeof loadInsights === "function") loadInsights();
   } catch (e) { status(e.message, "error"); }
@@ -946,6 +972,7 @@ async function showUser() {
   try {
     const me = await api("/api/auth/me");
     $("#userBox").innerHTML = `Signed in as <b>${esc(me.username || me.email)}</b> <button id="signOut" type="button">Sign out</button>`;
+    $("#usersTab").hidden = !me.admin;
     $("#signOut").addEventListener("click", async () => { await fetch("/api/auth/logout", { method: "POST" }); location.href = "/login"; });
   } catch (e) { /* redirected to /login */ }
 }

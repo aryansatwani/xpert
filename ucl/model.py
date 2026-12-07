@@ -1,7 +1,7 @@
 """UCL Fantasy expected-points model.
 
 Team strength (36 clubs from ~20 leagues on one scale):
-  domestic goals for/against per game (FotMob league tables), relative to that league's average,
+  domestic goals for/against per game (FotMob or Wikipedia league tables), relative to that league's average,
   compressed (^0.7, a big fish in a small pond is overstated) and scaled by a league-strength factor
   from the UEFA country ranking, then updated with this season's UCL results.
 Players:
@@ -9,6 +9,9 @@ Players:
   minutes from FotMob all-competition match logs (incl. how often they start European games) and
   UEFA's availability flags; recoveries, saves, Player of the Match, outside-box goals and penalties won
   are modelled for UCL scoring (official 2026/27 rules).
+Without FotMob (it refuses automated requests at times): domestic goals for/against come from the league tables on
+Wikipedia (same league-strength scaling), players' attacking shares from their UCL goals and assists shrunk towards what
+players of the same position and price produce (price is the market's view of quality), minutes from UCL minutes.
 """
 import math
 from concurrent.futures import ThreadPoolExecutor
@@ -19,25 +22,19 @@ from fpl import fotmob, injury, tracker, workload
 from fpl.model import expected_floor_div, fdr, poisson_sf
 from fpl.names import match_team, norm, player_score
 
-from . import data
+from . import data, domestic, ratings
 
 POS = {1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}
 # official UCL Fantasy 2026/27 scoring
 GOAL = {"GKP": 6, "DEF": 6, "MID": 5, "FWD": 4}
 CS = {"GKP": 4, "DEF": 4, "MID": 1, "FWD": 0}
-HOME, AWAY = 1.08, 0.92
-# league strength, roughly following the UEFA country coefficient ranking (England = 1.0)
-LEAGUE_FACTOR = {"ENG": 1.0, "ESP": 0.96, "ITA": 0.94, "GER": 0.93, "FRA": 0.86, "POR": 0.80, "NED": 0.78,
-                 "BEL": 0.72, "TUR": 0.70, "CZE": 0.67, "AUT": 0.67, "SCO": 0.64, "GRE": 0.66, "SUI": 0.65,
-                 "DEN": 0.64, "NOR": 0.63, "POL": 0.62, "CRO": 0.62, "UKR": 0.62, "SRB": 0.60, "ISR": 0.58,
-                 "SWE": 0.58, "CYP": 0.57, "HUN": 0.56, "SVN": 0.52, "ROU": 0.55, "BUL": 0.52, "AZE": 0.52,
-                 "KAZ": 0.50, "SVK": 0.52}
-POT_PRIOR = {"Pot 1": (1.25, 0.80), "Pot 2": (1.05, 0.95), "Pot 3": (0.92, 1.08), "Pot 4": (0.80, 1.22)}
+HOME, AWAY = ratings.HOME, ratings.AWAY
+POT_PRIOR, LEAGUE_FACTOR, MU_PRIOR = ratings.POT_PRIOR, ratings.LEAGUE_FACTOR, ratings.MU_PRIOR
 # positional priors per 90: share of team goals, share of team assists, recoveries, yellow cards, pens won
 PRIOR = {"GKP": (0.0, 0.01, 3.0, 0.05, 0.0), "DEF": (0.05, 0.08, 5.5, 0.18, 0.006),
          "MID": (0.12, 0.17, 6.0, 0.17, 0.015), "FWD": (0.30, 0.15, 3.0, 0.12, 0.03)}
 PRIOR_MINS = 450
-MU_PRIOR = 1.5  # goals per team per UCL match
+PRIOR_MINS_GOALS = 900  # goals and assists are noisier than xG/xA, so they need more evidence to move the prior
 
 
 def _f(x):
@@ -85,6 +82,92 @@ def _domestic(team_json, fid):
     return None
 
 
+def domestic_form(teams_u, now):
+    """{team id: domestic (gf/g, ga/g, league avg, country, games)} from Wikipedia's league tables."""
+    from fpl import wiki
+    from fpl.names import TEAM_ALIASES
+    season = now.year if now.month >= 7 else now.year - 1
+    names = {t["id"]: [t["offName"], t["webName"], *TEAM_ALIASES.get(t["webName"], [])] for t in teams_u}
+    clubs = wiki.season_clubs(f"{season}–{(season + 1) % 100:02d} UEFA Champions League league phase", names)
+    cc = domestic.countries(season)
+    cc_of = {t["id"]: cc.get(t["webName"]) or cc.get(t["offName"]) for t in teams_u}
+    return domestic.club_form(clubs, cc_of, season)
+
+
+def understat_players(plist, teams_u, now):
+    """{UEFA player id: {"xg", "xa", "mins", "team_gpg", "team_games"}} from this season's Understat league data for clubs in
+    the top five leagues (cached copies are used while Understat is down). Returns (players, note)."""
+    from fpl import managers
+    from fpl.names import TEAM_ALIASES
+    season = now.year if now.month >= 7 else now.year - 1
+    out, latest = {}, None
+    for lg in managers.US_LEAGUES:
+        d = managers._us(f"getLeagueData/{lg}/{season}", f"league_{lg}_{season}", 6 * 3600) or {}
+        teams = {t["title"]: t for t in (d.get("teams") or {}).values()}
+        if not teams:
+            continue
+        for t in teams_u:
+            title = next((x for n in (t["webName"], t["offName"], *TEAM_ALIASES.get(t["webName"], []))
+                          if (x := managers._match_title(n, list(teams)))), None)
+            if not title:
+                continue
+            hist = teams[title].get("history") or []
+            games, goals = len(hist), sum(float(h.get("scored") or 0) for h in hist)
+            for h in hist:
+                latest = max(latest or "", (h.get("date") or "")[:10])
+            mine = [u for u in d.get("players", []) if title in u["team_title"].split(",")]
+            els = [(p["id"], *_name_parts(p)) for p in plist if int(p["tId"]) == t["id"]]
+            pairs = sorted(((player_score({"first_name": f, "second_name": l, "web_name": w}, u["player_name"]), pid, u["id"], u)
+                            for pid, f, l, w in els for u in mine), key=lambda x: -x[0])
+            used_p, used_u = set(), set()
+            for sc, pid, uid, u in pairs:
+                if sc < 0.85 or pid in used_p or uid in used_u:
+                    continue
+                used_p.add(pid); used_u.add(uid)
+                out[pid] = {"xg": float(u["xG"]), "xa": float(u["xA"]), "mins": float(u["time"]),
+                            "team_gpg": goals / games if games else 1.3, "team_games": games}
+    return out, f"Understat domestic xG/xA to {latest}" if latest else "no Understat data"
+
+
+def _name_parts(p):
+    first, _, last = (p.get("latinName") or p["pFName"]).partition(" ")
+    return first, last or first, p["pDName"].split(". ", 1)[-1]
+
+
+PRICE_BANDS = 4
+
+
+def _price_priors(plist, R, mu, dom_gpg):
+    """Share of the team's goals and assists per 90 that players of each position and price band produce in this UCL season,
+    pooled over everyone in the band (so a cheap player with one lucky goal doesn't move it). Returns a lookup."""
+    rows = {}
+    for p in plist:
+        pos, tid, mins = POS.get(p["skill"]), int(p["tId"]), _f(p.get("minsPlyd"))
+        if pos and tid in R and mins > 0:
+            rows.setdefault(pos, []).append((_f(p["value"]), mins, _f(p.get("gS")), _f(p.get("assist")),
+                                             max(mu * R[tid]["att"], 0.6)))
+    bands = {}
+    for pos, rs in rows.items():
+        rs.sort()
+        k = len(rs) / PRICE_BANDS
+        for b in range(PRICE_BANDS):
+            part = rs[int(b * k):int((b + 1) * k)]
+            mins = sum(r[1] for r in part) / 90
+            bands.setdefault(pos, []).append((part[-1][0] if part else 99,
+                                              sum(r[2] / r[4] for r in part) / mins if mins else None,
+                                              sum(r[3] / (r[4] * 0.7) for r in part) / mins if mins else None))
+
+    def lookup(pos, price, pri):
+        for top, g, a in bands.get(pos, []):
+            if price <= top:
+                break
+        else:
+            return pri[0], pri[1]
+        # half the band's evidence, half the positional prior: bands hold only a few hundred minutes in some positions
+        return (0.5 * (g if g is not None else pri[0]) + 0.5 * pri[0], 0.5 * (a if a is not None else pri[1]) + 0.5 * pri[1])
+    return lookup
+
+
 def build(horizon=6, decay=0.9):
     now = datetime.now(timezone.utc)
     cons = data.constraints()
@@ -99,7 +182,11 @@ def build(horizon=6, decay=0.9):
     tname = {t["id"]: t for t in teams_u}
 
     # ---- FotMob: UCL clubs, their squads/logs and domestic tables
-    lg = fdata._get(f"{fotmob.BASE}/leagues?id=42", "fotmob/league_ucl", 12 * fdata.HOUR)
+    fm_error = None
+    try:
+        lg = fdata._get(f"{fotmob.BASE}/leagues?id=42", "fotmob/league_ucl", 12 * fdata.HOUR)
+    except Exception as e:
+        lg, fm_error = {}, str(e)
     fm_rows = []
     for tb in lg.get("table") or []:
         d = tb.get("data") or {}
@@ -112,41 +199,30 @@ def build(horizon=6, decay=0.9):
               match_team({"name": t["webName"], "short_name": t["shortName"]}, cands)
         if fid:
             u2f[t["id"]] = fid
-    with ThreadPoolExecutor(6) as ex:
-        fteams = dict(zip(u2f, ex.map(lambda tid: fotmob.team(u2f[tid]), u2f)))
 
-    # ---- team ratings
-    finished = [mt for m in fx_all for mt in m["match"] if str(mt.get("matchStatus")) == "2"]
-    ucl_gf, ucl_ga, ucl_n = {}, {}, {}
-    for mt in finished:
-        hs, as_ = int(mt.get("htScore") or 0), int(mt.get("atScore") or 0)
-        for tid, gf, ga in ((mt["htId"], hs, as_), (mt["atId"], as_, hs)):
-            ucl_gf[tid] = ucl_gf.get(tid, 0) + gf; ucl_ga[tid] = ucl_ga.get(tid, 0) + ga; ucl_n[tid] = ucl_n.get(tid, 0) + 1
-    games = sum(ucl_n.values())
-    mu = (sum(ucl_gf.values()) + MU_PRIOR * 20) / (games + 20) if games else MU_PRIOR
-    R, dom_gpg = {}, {}
-    for t in teams_u:
-        tid = t["id"]
-        pa, pd_ = POT_PRIOR.get(t.get("htPtName"), (1.0, 1.0))
-        dom = _domestic(fteams.get(tid) or {}, u2f.get(tid)) if tid in fteams else None
-        if dom:
-            gf, ga, avg, cc, n = dom
-            lf = LEAGUE_FACTOR.get(cc, 0.6)
-            w = min(n, 10) / 10
-            att = (1 - w) * pa + w * lf * (gf / avg) ** 0.7
-            dfn = (1 - w) * pd_ + w * (1 / lf) * (ga / avg) ** 0.7
-            dom_gpg[tid] = gf
-        else:
-            att, dfn = pa, pd_
-        R[tid] = {"att": att, "def": dfn, "dom": dom}
-    ma = sum(r["att"] for r in R.values()) / len(R)
-    md_ = sum(r["def"] for r in R.values()) / len(R)
-    for tid, r in R.items():
-        r["att"] /= ma; r["def"] /= md_
-        n = ucl_n.get(tid, 0)
-        if n:  # update with this season's UCL results (4 pseudo-games of prior)
-            r["att"] = (4 * r["att"] + n * (ucl_gf[tid] / n) / mu) / (4 + n)
-            r["def"] = (4 * r["def"] + n * (ucl_ga[tid] / n) / mu) / (4 + n)
+    def fm_team(tid):
+        try:
+            return fotmob.team(u2f[tid])
+        except Exception:
+            return {}
+    with ThreadPoolExecutor(6) as ex:
+        fteams = dict(zip(u2f, ex.map(fm_team, u2f)))
+
+    # ---- team ratings (settings re-tuned by cross-validation after each matchday: ucl/ratings.py)
+    games = ratings.finished(fx_all)
+    wiki_dom, dom_source = {}, "fotmob" if any(fteams.values()) else None
+    if not dom_source:
+        try:
+            wiki_dom = domestic_form(teams_u, now)
+            dom_source = "wikipedia" if wiki_dom else None
+        except Exception as e:
+            print("[ucl] domestic tables unavailable:", repr(e), flush=True)
+    dom = {t["id"]: (_domestic(fteams.get(t["id"]) or {}, u2f.get(t["id"])) if t["id"] in fteams else None) or wiki_dom.get(t["id"])
+           for t in teams_u}
+    dom = {k: v for k, v in dom.items() if v}
+    P = ratings.load()["params"]
+    R, mu = ratings.team_ratings(teams_u, dom, games, P)
+    dom_gpg = {tid: d[0] for tid, d in dom.items()}
 
     # ---- fixtures per team per matchday
     fx = {t["id"]: {m: [] for m in mds} for t in teams_u}
@@ -201,6 +277,12 @@ def build(horizon=6, decay=0.9):
         inj = None
     season_start = now - timedelta(days=90)
 
+    price_prior = _price_priors(plist, R, mu, dom_gpg)
+    try:
+        us_players, us_note = understat_players(plist, teams_u, now)
+    except Exception as e:
+        us_players, us_note = {}, repr(e)
+        print("[ucl] Understat player data unavailable:", us_note, flush=True)
     players = []
     weights = [round(decay ** i, 4) for i in range(len(mds))]
     for p in plist:
@@ -219,6 +301,18 @@ def build(horizon=6, decay=0.9):
         share_a = ((xa_tot / (team_g * 0.7)) + pri[1] * k / 90) / ((fm_mins + k) / 90) if fm_mins else pri[1]
         rec90 = ((stats.get("recoveries", (0, 0))[0]) + pri[2] * k / 90) / ((fm_mins + k) / 90) if fm_mins else pri[2]
         uefa_mins = _f(p.get("minsPlyd"))
+        us = us_players.get(pid)
+        if not fm_mins:
+            # no FotMob stats: domestic xG/xA (Understat, top-5 leagues) plus UCL goals and assists, as shares of each
+            # team's goals, shrunk towards players of this position and price (fewer pseudo-minutes when there's xG)
+            ucl_g = max(mu * R[tid]["att"], 0.6)
+            dom_g = max(us["team_gpg"], 0.6) if us else 1
+            kg = PRIOR_MINS if us and us["mins"] >= 270 else PRIOR_MINS_GOALS
+            pg, pa = price_prior(pos, _f(p["value"]), pri)
+            mins_all = uefa_mins + (us["mins"] if us else 0)
+            share_g = (_f(p.get("gS")) / ucl_g + (us["xg"] / dom_g if us else 0) + pg * kg / 90) / ((mins_all + kg) / 90)
+            share_a = (_f(p.get("assist")) / (ucl_g * 0.7) + (us["xa"] / (dom_g * 0.7) if us else 0) + pa * kg / 90) /                 ((mins_all + kg) / 90)
+            rec90 = (_f(p.get("bR")) + pri[2] * k / 90) / ((uefa_mins + k) / 90)
         yc90 = (_f(p.get("yC")) + pri[3] * k / 90) / ((uefa_mins + k) / 90)
         pen90 = (_f(p.get("pE")) + pri[4] * k / 90) / ((uefa_mins + k) / 90)
         saves90 = (_f(p.get("saves")) + 2.6 * k / 90) / ((uefa_mins + k) / 90) if pos == "GKP" else 0
@@ -239,8 +333,9 @@ def build(horizon=6, decay=0.9):
                 eur_sr = sum(m["_start"] for m in eur) / len(eur)
                 p_start = 0.5 * p_start + 0.5 * eur_sr
                 exp_m = 0.5 * exp_m + 0.5 * sum(m["_min"] for m in eur) / len(eur)
-        else:
-            frac = min(1.0, uefa_mins / max(1, 90 * max(1, md_now - 1)))
+        else:  # share of the team's minutes this season, UCL and (top-5 leagues) domestic
+            team_games = max(1, md_now - 1) + (us["team_games"] if us else 0)
+            frac = min(1.0, (uefa_mins + (us["mins"] if us else 0)) / (90 * team_games))
             p_start, p_play, exp_m = frac, min(1.0, frac + 0.15), 90 * frac * 0.95
         p60 = min(p_start * 0.92, exp_m / 90)
         status, chance, news = "a", None, p.get("trained") or ""
@@ -346,16 +441,18 @@ def build(horizon=6, decay=0.9):
     return {
         "players": players, "gws": mds, "current_gw": md_now - 1 if md_now > 1 else None, "weights": weights,
         "teams": {t["id"]: {"name": t["webName"], "short": t["countryCode"]} for t in teams_u},
-        "ratings": {"mu": mu, "teams": R, "source": "fotmob-domestic+ucl"},
+        "ratings": {"mu": mu, "teams": R, "source": f"{dom_source}-domestic+ucl" if dom_source else "uefa-pots+ucl",
+                    "params": P, "dom": dom},
         "fixtures": fx, "season": now.year if now.month >= 7 else now.year - 1,
         "understat_matched": 0, "next_deadline": deadline.timestamp() if deadline else None,
         "calibration": calib, "deadline_text": cons.get("deadline"),
         "rules": {"budget": float(cons.get("maxTeamValue", 100)), "team_limit": int(cons.get("maxTeamPlayers", 3)),
                   "ft_per_gw": 2, "ft_max": 2, "hit": 4, "chips": ["wildcard", "limitless"]},
-        "sources": {"fotmob": {"ok": bool(fteams), "matched": len(want), "with_logs": len(raws), "error": None},
+        "sources": {"fotmob": {"ok": bool(want), "matched": len(want), "with_logs": len(raws), "error": fm_error},
                     "espn": {"ok": False, "error": "not used for UCL", "fixtures": 0},
                     "load_priors": priors,
                     "injury_model": {k: inj[k] for k in ("risk_model", "curves", "rating_curves", "curve_samples")} if inj else None,
+                    "understat": {"matched": len(us_players), "note": us_note},
                     "uefa": {"players": len(plist), "teams": len(teams_u), "teams_mapped": len(u2f)}},
         "team_splits": [],
         "chips": [],

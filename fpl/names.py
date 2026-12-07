@@ -13,6 +13,8 @@ TEAM_ALIASES = {
     "Atleti": ["Atlético Madrid", "Atletico Madrid"], "PSV": ["PSV Eindhoven"], "Shakhtar": ["Shakhtar Donetsk"],
     "Paris": ["Paris Saint-Germain"], "B. Dortmund": ["Borussia Dortmund"], "Leverkusen": ["Bayer Leverkusen"],
     "Sporting": ["Sporting CP"], "Benfica": ["SL Benfica"], "Salzburg": ["Red Bull Salzburg"], "Celtic": ["Celtic FC"],
+    "Bayern München": ["Bayern Munich"], "Inter": ["Inter Milan"], "Leipzig": ["RB Leipzig"], "Stuttgart": ["VfB Stuttgart"],
+    "S. Bratislava": ["Slovan Bratislava"], "Slavia Praha": ["Slavia Prague"],
 }
 
 

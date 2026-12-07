@@ -71,6 +71,13 @@ def results():
     return df.dropna(subset=["home_score", "away_score"]).astype({"home_score": int, "away_score": int})
 
 
+def _scores():
+    """{(home, away, date): (home score, away score)} for the last 120 days."""
+    r = results()
+    r = r[r.date >= pd.Timestamp.now() - pd.Timedelta(days=120)]
+    return {(x.home_team, x.away_team, x.date): (x.home_score, x.away_score) for x in r.itertuples()}
+
+
 def shootouts():
     txt = fdata._get_text(GH + "shootouts.csv", "intl/shootouts", 24 * HOUR)
     return pd.read_csv(io.StringIO(txt), parse_dates=["date"])
@@ -145,6 +152,8 @@ def fixtures(slug, months=None):
         for e in j.get("events", []):
             ev[e["id"]] = e
     out = []
+    final = _scores() if any((e.get("date") or "")[:10] <= date.today().isoformat() and not e["status"]["type"].get("completed")
+                             for e in ev.values()) else {}
     for e in sorted(ev.values(), key=lambda e: e.get("date", "")):
         c = e["competitions"][0]
         cs = c.get("competitors", [])
@@ -167,6 +176,12 @@ def fixtures(slug, months=None):
             "note": " ".join(n.get("headline", "") for n in c.get("notes", []) or []),
             "round": (e.get("season") or {}).get("slug") or "",
         })
+        f = out[-1]
+        if f["state"] != "post" and final:  # our copy of ESPN is older than the match: take the score from the results dataset
+            day = pd.Timestamp(f["date"][:10])
+            hit = next((final[k] for d in (0, -1, 1) if (k := (f["home"], f["away"], day + pd.Timedelta(days=d))) in final), None)
+            if hit:
+                f.update(state="post", status="FT", hs=hit[0], **{"as": hit[1]})
     return out
 
 

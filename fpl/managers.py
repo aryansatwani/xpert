@@ -2,7 +2,7 @@
 roles produce the attacking returns (and FPL points) under them. Most useful when a manager is new to a club.
 
 Sources:
-  * FotMob   - current manager per club + their coaching career (clubs, start/end dates)
+  * Wikipedia - current manager per club + their coaching career (clubs, start/end dates, match records)
   * Understat - per-match lineups with exact positions (DR/DL/DC/DMR/AMR/FW...) and each player's xG/xA/G/A,
                 for every club in the top 5 European leagues
   * vaastav FPL archive (GitHub) - actual FPL points per player for past PL seasons
@@ -18,8 +18,8 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-from . import data, fotmob
-from .names import norm
+from . import data, wiki
+from .names import TEAM_ALIASES, norm, player_score
 
 US = "https://understat.com"
 US_LEAGUES = ("EPL", "La_liga", "Bundesliga", "Serie_A", "Ligue_1")
@@ -29,8 +29,8 @@ MAX_MATCHES = 60
 ROLES = ["CB", "FB", "WB", "DM", "CM", "AM", "W", "ST"]
 ROLE_NAME = {"CB": "Centre-backs", "FB": "Full-backs", "WB": "Wing-backs", "DM": "Defensive mids", "CM": "Central mids",
              "AM": "No. 10s", "W": "Wingers / wide mids", "ST": "Strikers"}
-FOTMOB_ROLE = {"CB": {"CB"}, "FB": {"LB", "RB"}, "WB": {"LWB", "RWB", "LB", "RB"}, "DM": {"CDM"}, "CM": {"CM"},
-               "AM": {"CAM"}, "W": {"LW", "RW", "LM", "RM"}, "ST": {"ST"}}
+FITS = {**{r: {r} for r in ROLES}, "FB": {"FB", "WB"}, "WB": {"FB", "WB"}}  # full-backs and wing-backs are interchangeable
+ROLE_POS = {"CB": {2}, "FB": {2, 3}, "WB": {2, 3}, "DM": {3, 2}, "CM": {3}, "AM": {3, 4}, "W": {3, 4, 2}, "ST": {4, 3}}
 H = {"X-Requested-With": "XMLHttpRequest"}
 YEAR = 365 * 24 * 3600
 
@@ -42,7 +42,16 @@ def _us(path, key, ttl):
         return None
 
 
+# Wikipedia's club names -> Understat's, where they share too little to match by spelling
+US_NAME = {"RB Leipzig": "RasenBallsport Leipzig", "1. FC Köln": "FC Cologne", "Athletic Bilbao": "Athletic Club",
+           "Borussia Mönchengladbach": "Borussia M.Gladbach", "Wolves": "Wolverhampton Wanderers", "Inter Milan": "Inter",
+           "Milan": "AC Milan", "PSG": "Paris Saint Germain"}
+
+
 def _match_title(name, titles):
+    name = US_NAME.get(name, name)
+    if name in titles:
+        return name
     n = norm(name).replace(" fc", "").replace("afc ", "").strip()
     best, score = None, 0.0
     for t in titles:
@@ -109,17 +118,13 @@ def _vaastav(season):
 
 
 def build(boot, now=None, ctx=None):
-    """ctx (optional, for other games such as UCL): {"teams": {tid: fotmob team json}, "meta": {tid: {"name", "short_name"}},
-    "current": {tid: [{"id", "web_name", "element_type", "total_points", "now_cost"}]}, "positions": {player id: "LB,CB"}}."""
+    """ctx (optional, for other games such as UCL): {"clubs": {tid: Wikipedia page title}, "meta": {tid: {"name", "short_name"}},
+    "current": {tid: [{"id", "web_name", "element_type", "total_points", "now_cost"}]}}."""
     now = now or datetime.now(timezone.utc)
     cur_season = _season_of(now)
     seasons = [cur_season - 2, cur_season - 1, cur_season]
     window_start = datetime(cur_season - 2, 7, 1, tzinfo=timezone.utc)
 
-    if ctx:
-        fm = {"teams": ctx["teams"], "players": {pid: {"member": {"positionIdsDesc": d}} for pid, d in ctx["positions"].items()}}
-    else:
-        fm = fotmob.load(boot)
     league_titles = {}
     for s in seasons:
         for lg in US_LEAGUES:
@@ -128,38 +133,26 @@ def build(boot, now=None, ctx=None):
                 league_titles[(lg, s)] = [t["title"] for t in d.get("teams", {}).values()]
 
     # --- who manages each club, and where they were before
-    coaches = {}
-    for tid, tj in fm["teams"].items():
-        grp = next((g for g in ((tj or {}).get("squad") or {}).get("squad") or [] if g.get("title") == "coach"), None)
-        if grp and grp.get("members"):
-            c = grp["members"][0]
-            coaches[tid] = {"id": c["id"], "name": c["name"]}
-    with ThreadPoolExecutor(6) as ex:
-        cdata = dict(zip(coaches, ex.map(lambda t: fotmob.player(coaches[t]["id"]), coaches)))
+    if ctx:
+        clubs = ctx["clubs"]
+    else:
+        names = {t["id"]: [t["name"], *TEAM_ALIASES.get(t["name"], [])] for t in boot["teams"]}
+        clubs = wiki.season_clubs(f"{cur_season}–{(cur_season + 1) % 100:02d} Premier League", names)
+    coaches = wiki.managers(clubs, now)
 
     plans = {}  # tid -> list of (league, season, title, start, end, team_name)
     for tid, c in coaches.items():
-        d = cdata.get(tid) or {}
-        entries = (((d.get("careerHistory") or {}).get("careerItems") or {}).get("coach") or {}).get("teamEntries") or []
         stints = []
-        for e in entries:
-            try:
-                st = datetime.fromisoformat(e["startDate"]).replace(tzinfo=timezone.utc)
-                en = datetime.fromisoformat(e["endDate"]).replace(tzinfo=timezone.utc) if e.get("endDate") else now
-            except Exception:
-                continue
-            tn = norm(e.get("team") or "")
+        for e in c["stints"]:
             # whole-word check, so "Sunderland" isn't mistaken for an "Under 21" side
-            youth = bool(set(tn.split()) & {"under", "u17", "u18", "u19", "u20", "u21", "u23", "castilla", "youth",
-                                            "reserves", "academy", "ii", "b"})
-            if en < window_start or youth:
+            youth = bool(set(norm(e["team"]).split()) & {"under", "u17", "u18", "u19", "u20", "u21", "u23", "castilla", "youth",
+                                                         "reserves", "academy", "ii", "b", "jong"})
+            if e["end"] < window_start or youth:
                 continue
-            stints.append({"team": e["team"], "start": max(st, window_start), "end": en, "active": e.get("active"),
-                           "since": st})
-        c["stints_raw"] = stints
-        cs = (d.get("coachStats") or {}).get("activeCareerEntry") or {}
-        c["record"] = {k: cs.get(k) for k in ("matches", "wins", "draws", "losses")}
-        cur = next((s for s in stints if s["active"]), None)
+            stints.append({"team": e["team"], "start": max(e["start"], window_start), "end": e["end"], "active": e["active"],
+                           "since": e["start"], "record": e["record"]})
+        cur = next((s for s in reversed(stints) if s["active"]), None)
+        c["record"] = cur["record"] if cur else {}
         c["since"] = cur["since"].strftime("%d %b %Y") if cur else None
         c["since_dt"] = cur["since"] if cur else None
         plan = []
@@ -306,19 +299,21 @@ def build(boot, now=None, ctx=None):
             cur_pts[{1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}[e["element_type"]]] += e["total_points"]
         ct = sum(cur_pts.values()) or 1
 
+        # the role each current player filled most in this manager's line-ups
+        lineup = [(k[1], v["roles"].most_common(1)[0][0]) for k, v in pr.get("players", {}).items() if v["roles"]]
+        role_of = {}
+        for e in cur_rows:
+            el = {"first_name": e.get("first_name", ""), "second_name": e.get("second_name", e["web_name"]), "web_name": e["web_name"]}
+            s, r = max(((player_score(el, n), r) for n, r in lineup), default=(0, None))
+            if s >= 0.85 and e["element_type"] in ROLE_POS[r]:
+                role_of[e["id"]] = r
+
         # who in the current squad plays the roles this manager's teams get most out of
         fits = []
         good = [r for r in roles if r["index"] and r["index"] >= 1.15 and r["mins"] >= 900]
         for r in sorted(good, key=lambda x: -x["index"]):
-            names = []
-            for eid, v in fm["players"].items():
-                el = next((e for e in cur_rows if e["id"] == eid), None)
-                if not el:
-                    continue
-                posd = (v.get("member") or {}).get("positionIdsDesc") or ""
-                primary = posd.split(",")[0].strip() if posd else ""
-                if primary in FOTMOB_ROLE[r["role"]]:
-                    names.append({"id": eid, "name": el["web_name"], "pos": primary, "price": el["now_cost"] / 10})
+            names = [{"id": e["id"], "name": e["web_name"], "pos": role_of[e["id"]], "price": e["now_cost"] / 10}
+                     for e in sorted(cur_rows, key=lambda e: -e["total_points"]) if role_of.get(e["id"]) in FITS[r["role"]]]
             if names:
                 fits.append({"role": r["role"], "name": r["name"], "index": r["index"], "players": names[:6]})
 
@@ -352,4 +347,5 @@ def build(boot, now=None, ctx=None):
     out.sort(key=lambda x: x["team"])
     return {"managers": out, "baseline": {"xgi90": {r: round(v, 3) for r, v in base_rate.items()},
                                           "share": {r: round(v, 3) for r, v in base_sh.items()}},
-            "fpl_baseline": fpl_base, "matches": len(mids)}
+            "fpl_baseline": fpl_base, "matches": sum(1 for m in md.values() if m),
+            "latest_match": max((x[2] for ms in wanted.values() for x in ms if md.get(x[0])), default=now).strftime("%d %b %Y")}
