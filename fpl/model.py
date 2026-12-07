@@ -78,22 +78,38 @@ def _season_team_rates(us):
     return rates
 
 
-def team_ratings(boot, fixtures_list, season):
+def _fpl_team_rates(boot, fixtures_list, summaries):
+    """{team id: (games, scored, conceded per game)} from the official FPL data: each match's team xG is the sum of its
+    players' expected goals there (FPL's xG, penalties included), blended 70/30 with real goals as with Understat."""
+    team_of = {e["id"]: e["team"] for e in boot["elements"]}
+    xg = {}
+    for pid, s in summaries.items():
+        for h in (s or {}).get("history", []):
+            key = (h["fixture"], team_of.get(pid))
+            xg[key] = xg.get(key, 0.0) + float(h.get("expected_goals") or 0)
+    agg = {}
+    for f in fixtures_list:
+        if not f["finished"]:
+            continue
+        h, a = f["team_h"], f["team_a"]
+        xh, xa = xg.get((f["id"], h)), xg.get((f["id"], a))
+        for tid, gf, ga, xf, xa_ in ((h, f["team_h_score"], f["team_a_score"], xh, xa), (a, f["team_a_score"], f["team_h_score"], xa, xh)):
+            g = agg.setdefault(tid, [0, 0.0, 0.0])
+            g[0] += 1
+            g[1] += gf if xf is None else 0.7 * xf + 0.3 * gf
+            g[2] += ga if xa_ is None else 0.7 * xa_ + 0.3 * ga
+    return {tid: (n, f / n, a / n) for tid, (n, f, a) in agg.items() if n}
+
+
+def team_ratings(boot, fixtures_list, season, summaries=None):
     teams = boot["teams"]
     cur = _season_team_rates(data.understat_league(season))
     prev = _season_team_rates(data.understat_league(season - 1))
     source = "understat"
 
-    if not cur:  # Understat down: fall back to real FPL scores this season
-        source = "fpl-goals"
-        agg = {}
-        for f in fixtures_list:
-            if f["finished"]:
-                for tid, gf, ga in ((f["team_h"], f["team_h_score"], f["team_a_score"]),
-                                    (f["team_a"], f["team_a_score"], f["team_h_score"])):
-                    g = agg.setdefault(tid, [0, 0, 0])
-                    g[0] += 1; g[1] += gf; g[2] += ga
-        cur_by_id = {tid: (n, gf / n, ga / n) for tid, (n, gf, ga) in agg.items() if n}
+    if not cur:  # Understat down: the official FPL xG of every match this season (real goals only as a last resort)
+        source = "fpl-xg" if summaries else "fpl-goals"
+        cur_by_id = _fpl_team_rates(boot, fixtures_list, summaries or {})
     else:
         m = _match_understat_titles(teams, list(cur))
         cur_by_id = {tid: cur[title] for tid, title in m.items()}
@@ -279,9 +295,9 @@ def build(horizon=6, decay=0.9):
     season = datetime.fromisoformat(boot["events"][0]["deadline_time"].replace("Z", "+00:00")).year
     last_season_name = f"{season - 1}/{str(season)[2:]}"
 
-    ratings = team_ratings(boot, fixtures_list, season)
-    gws, fx = upcoming_fixtures(boot, fixtures_list, ratings, horizon)
     summaries = data.element_summaries([e["id"] for e in boot["elements"]])
+    ratings = team_ratings(boot, fixtures_list, season, summaries)
+    gws, fx = upcoming_fixtures(boot, fixtures_list, ratings, horizon)
     teams = {t["id"]: t for t in boot["teams"]}
     mu, R = ratings["mu"], ratings["teams"]
 
